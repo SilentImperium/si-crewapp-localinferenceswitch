@@ -298,28 +298,27 @@ function drawPac(canvas, now) {
   }
   ctx.shadowBlur = 0
 
-  // Pac-Man: right-facing mouth wedge; body strobes blue/magenta in power mode
+  // Pac-Man: left-facing mouth (toward the incoming dots). In power mode he
+  // swells bigger (a soft pulse) for the 3 s after a power cherry - no colour
+  // strobe.
   const open = active
     ? 0.18 + 0.62 * Math.abs(Math.sin(pacPhase)) + 0.3 * (pacFlash / 6)
     : 0.1
-  const body = power
-    ? (Math.floor(now / 120) % 2 ? "#38bdf8" : "#e248f0")
-    : active
-    ? "#ffe23d"
-    : "rgba(255,226,61,.5)"
+  const rr = power ? r * (1.4 + 0.1 * Math.sin(now * 0.012)) : r
+  const body = active ? "#ffe23d" : "rgba(255,226,61,.5)"
   ctx.beginPath()
   ctx.moveTo(cx, cy)
-  ctx.arc(cx, cy, r, open, Math.PI * 2 - open)
+  ctx.arc(cx, cy, rr, Math.PI + open, Math.PI - open)
   ctx.closePath()
   ctx.fillStyle = body
-  ctx.shadowColor = power ? body : "#ffe23d"
-  ctx.shadowBlur = active ? 7 : 0
+  ctx.shadowColor = "#ffe23d"
+  ctx.shadowBlur = active ? (power ? 10 : 7) : 0
   ctx.fill()
   ctx.shadowBlur = 0
 
-  // eye
+  // eye (front = left, since he faces left)
   ctx.beginPath()
-  ctx.arc(cx + 2, cy - 3, 1.3, 0, Math.PI * 2)
+  ctx.arc(cx - 2, cy - 3, 1.3, 0, Math.PI * 2)
   ctx.fillStyle = "#1a1030"
   ctx.fill()
 
