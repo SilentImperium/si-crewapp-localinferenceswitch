@@ -1158,6 +1158,11 @@ export default function SILocalInferencingApp() {
   })
   const [persistOn, setPersistOn] = useState(readPersistFlag)
   const [autoScroll, setAutoScroll] = useState(true)
+  // Metrics snapshot for the page-local bottom bar's health chips. The app
+  // page's live dashboard (MetricsDashboard) polls its own copy for the big
+  // view; this second subscription (same 2.5 s cadence) feeds the bar so the
+  // page-local bar shows the same health stats as the persistent one.
+  const [barMetrics, setBarMetrics] = useState(null)
 
   const logRef = useRef(null)
   // The LIVE OUTPUT scroller is the inner <pre> (overflowY:auto). logRef sits
@@ -1182,6 +1187,11 @@ export default function SILocalInferencingApp() {
     const t = setInterval(refresh, 2000)
     return () => clearInterval(t)
   }, [refresh])
+
+  useEffect(() => {
+    const sub = startMetricsPoll(setBarMetrics, 2500)
+    return () => sub.close()
+  }, [])
 
   const onLine = useCallback((d) => {
     if (!d || !d.seq || d.seq <= lastSeq.current) return
@@ -1326,12 +1336,109 @@ export default function SILocalInferencingApp() {
     if (logRef.current) logRef.current.scrollIntoView({ behavior: "smooth", block: "nearest" })
   }
 
-  const lastLine = lines.length ? lines[lines.length - 1].text : ""
   // When "everywhere" is on, the persistent bar (ui/bar.mjs, mounted on
   // document.body) already covers this page — suppress the page-local bar and
   // the restore pill so only one bar is ever visible.
   const showPageBar = barVisible && !persistOn
   const showPill = !barVisible && !persistOn
+
+  // --- health chips for the page-local bar (mirror ui/bar.mjs) ------------
+  // Same stat set as the persistent bar: status, model, decode speed, VRAM,
+  // uptime+pid, request outcomes. The full process log stays in the Live
+  // output panel above (the "Show log" button scrolls to it).
+  const barM = barMetrics
+  let barStatus,
+    barTone,
+    barPulse = false,
+    barStatusTip
+  if (error) {
+    barStatus = "backend offline"
+    barTone = "#f87171"
+    barStatusTip = error
+  } else if (barM && barM.ok === false) {
+    barStatus = "ninfer offline"
+    barTone = "#fbbf24"
+    barStatusTip = barM.reason || "service unreachable"
+  } else if (!proc.running) {
+    barStatus = "idle"
+    barTone = "#6b7280"
+    barStatusTip = "no process running"
+  } else {
+    barStatus = proc.attached === false ? "available · outside" : "available"
+    barTone = "#34d399"
+    barPulse = true
+    barStatusTip = `${proc.profile_name || "process"} · pid ${proc.pid}`
+  }
+  const statChip = (label, value, title) =>
+    value == null || value === ""
+      ? null
+      : h(
+          "span",
+          {
+            style: { whiteSpace: "nowrap", display: "inline-flex", alignItems: "baseline", gap: 5 },
+            title: title || undefined,
+          },
+          h(
+            "span",
+            { style: { color: "#64748b", fontSize: 10, textTransform: "uppercase", letterSpacing: ".06em" } },
+            label
+          ),
+          h(
+            "span",
+            { style: { color: "#e2e8f0", fontSize: 12, fontWeight: 600 } },
+            value
+          )
+        )
+  let chipModel = null
+  let chipDecode = null
+  let chipVram = null
+  let chipProc = null
+  let chipReq = null
+  if (!error && !(barM && barM.ok === false)) {
+    const model = (barM && barM.model && barM.model.name) || ""
+    chipModel = statChip("model", model || null, model)
+    const t = barM && barM.throughput
+    if (t) {
+      const cur = t.decode_tps != null ? t.decode_tps : t.decode_tps_avg
+      const f = (x) => (x == null ? "—" : fmtTps(x))
+      const lt = barM.lifetime || {}
+      if (cur != null)
+        chipDecode = statChip(
+          "decode",
+          `${fmtTps(cur)} t/s`,
+          `decode now ${f(t.decode_tps)} · avg ${f(t.decode_tps_avg)} · lifetime avg ${f(lt.avg_decode_tps)} · peak ${f(lt.max_decode_tps)} t/s`
+        )
+    }
+    const dev = barM && barM.memory && barM.memory.device
+    if (dev && dev.utilization != null)
+      chipVram = statChip(
+        "vram",
+        fmtPct(dev.utilization),
+        `VRAM ${fmtBytes(dev.allocated)} / ${fmtBytes(dev.budget)} (weights ${fmtBytes(
+          dev.weights
+        )}, KV ${fmtBytes(dev.kv)})`
+      )
+    if (proc.running)
+      chipProc = statChip(
+        "up",
+        `${fmtDur(uptime)} · pid ${proc.pid}`,
+        `${proc.profile_name || "process"} · running`
+      )
+    const r = barM && barM.requests
+    if (r && (r.completed != null || r.failed != null)) {
+      const ttft = r.ttft_s != null ? ` · avg TTFT ${r.ttft_s}s` : ""
+      chipReq = statChip(
+        "req",
+        `✓ ${fmtNum(r.completed || 0)} · ✗ ${fmtNum(r.failed || 0)}`,
+        `completed ${fmtNum(r.completed || 0)} · failed ${fmtNum(r.failed || 0)} · cancelled ${fmtNum(
+          r.cancelled || 0
+        )} · rejected ${fmtNum(r.rejected || 0)}${ttft}`
+      )
+    }
+  } else if (proc.running) {
+    // service/backend down but a managed process is still tracked
+    chipProc = statChip("up", `pid ${proc.pid}`, barStatusTip)
+  }
 
   const bar = showPageBar
     ? h(
@@ -1349,28 +1456,24 @@ export default function SILocalInferencingApp() {
             gap: 10,
             padding: "8px 14px",
             background: "rgba(5,7,18,.96)",
-            borderTop: proc.running ? "1px solid rgba(52,211,153,.5)" : "1px solid rgba(34,211,238,.35)",
+            borderTop: barPulse ? "1px solid rgba(52,211,153,.5)" : "1px solid rgba(34,211,238,.35)",
             boxShadow: "0 -8px 24px rgba(34,211,238,.12)",
             fontFamily: MONO,
             fontSize: 12,
             color: "#94a3b8",
           },
         },
-        h(Dot, { tone, pulse: proc.running }),
+        h(Dot, { tone: barTone, pulse: barPulse }),
         h(
           "span",
-          { style: { fontWeight: 600, whiteSpace: "nowrap", color: "#e2e8f0" } },
-          proc.running ? proc.profile_name || "process" : "idle"
+          { style: { fontWeight: 700, whiteSpace: "nowrap", color: barTone, letterSpacing: ".04em" }, title: barStatusTip },
+          barStatus
         ),
-        proc.running && h("span", { style: { whiteSpace: "nowrap", color: "#64748b" } }, `pid ${proc.pid} · ${fmtDur(uptime)}`),
-        h(
-          "span",
-          {
-            style: { flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
-            title: lastLine,
-          },
-          lastLine || (proc.running ? "no output yet" : "nothing running")
-        ),
+        chipModel,
+        chipDecode,
+        chipVram,
+        chipProc,
+        chipReq,
         h(Button, { kind: "ghost", small: true, onClick: scrollLogIntoView }, "Show log"),
         h(
           Button,

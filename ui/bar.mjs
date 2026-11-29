@@ -28,12 +28,21 @@
 // "zli:persist-flag" CustomEvent (same tab),
 // the "storage" event (other tabs), and a 1 s poll as a backstop.
 //
-// Data: GET /api/state every 2.5 s, GET /api/metrics (the ninfer dashboard
-// data) on the same cadence, plus subscribeLogs()' live stream (SSE with a
-// built-in polling fallback) — the same gateway-proxy routes the app page
-// uses, with the dashboard session cookie.
+// Data: GET /api/state + GET /api/metrics (the ninfer dashboard data) every
+// 2.5 s — the same gateway-proxy routes the app page uses, with the dashboard
+// session cookie. The bar is a compact health dashboard (status, decode speed,
+// VRAM, uptime, requests) rather than raw log lines; the full process log
+// lives in the Ninfer Log side panel and the app page's Live output.
 
-import { getState, getMetrics, subscribeLogs, fmtDur, fmtTps } from "./lib.mjs"
+import {
+  getState,
+  getMetrics,
+  fmtDur,
+  fmtBytes,
+  fmtNum,
+  fmtPct,
+  fmtTps,
+} from "./lib.mjs"
 
 const FLAG_KEY = "zli.persistBar"
 const FLAG_EVENT = "zli:persist-flag"
@@ -42,10 +51,8 @@ const APP_ROUTE = "/apps/si-crewapp-localinferenceswitch"
 const MONO = "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
 
 let root = null // <div id="zli-pbar">
-let els = null // { dot, name, meta, line }
-let sub = null // { close() } from subscribeLogs()
+let els = null // { dot, status, model, decode, vram, proc, req }
 let pollTimer = null
-let lastLine = ""
 let stateCache = null
 let metricsCache = null
 let apiDown = false
@@ -79,6 +86,56 @@ const BTN = {
   cursor: "pointer",
   fontSize: 11,
   fontFamily: MONO,
+}
+
+// A compact stat chip: a dimmed uppercase label + a bright value, hidden
+// wholesale when there's nothing to show. Carries its detail in the `title`.
+function makeChip(label) {
+  const c = el("span", {
+    whiteSpace: "nowrap",
+    display: "inline-flex",
+    alignItems: "baseline",
+    gap: 5,
+    // Clip inside the chip's own box when the row runs out of space, so the
+    // value ellipsizes instead of spilling over a neighbouring chip (the
+    // "text over text" fix from the previous bar revision).
+    minWidth: 0,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+  })
+  c.appendChild(
+    el(
+      "span",
+      {
+        color: "#64748b",
+        fontSize: 10,
+        textTransform: "uppercase",
+        letterSpacing: ".06em",
+      },
+      label
+    )
+  )
+  const v = el("span", {
+    color: "#e2e8f0",
+    fontSize: 12,
+    fontWeight: 600,
+    minWidth: 0,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+  })
+  c.appendChild(v)
+  return { el: c, value: v }
+}
+
+function setChip(c, value, title) {
+  if (value == null || value === "") {
+    c.el.style.display = "none"
+    c.el.removeAttribute("title")
+    return
+  }
+  c.el.style.display = ""
+  c.value.textContent = value
+  c.el.title = title || ""
 }
 
 // The bar is a plain-DOM module (it can load standalone via the userscript
@@ -144,37 +201,20 @@ function makeBar() {
       display: "inline-block",
       flexShrink: 0,
     }),
-    name: el("span", {
-      fontWeight: 600,
+    status: el("span", {
+      fontWeight: 700,
       whiteSpace: "nowrap",
       color: "#e2e8f0",
+      letterSpacing: ".04em",
       minWidth: 0,
       overflow: "hidden",
       textOverflow: "ellipsis",
     }, "…"),
-    meta: el("span", {
-      whiteSpace: "nowrap",
-      color: "#64748b",
-      minWidth: 0,
-      overflow: "hidden",
-      textOverflow: "ellipsis",
-    }),
-    metrics: el("span", {
-      whiteSpace: "nowrap",
-      color: "#67e8f9",
-      fontSize: 11,
-      display: "none",
-      minWidth: 0,
-      overflow: "hidden",
-      textOverflow: "ellipsis",
-    }),
-    line: el("span", {
-      flex: 1,
-      overflow: "hidden",
-      textOverflow: "ellipsis",
-      whiteSpace: "nowrap",
-      color: "#94a3b8",
-    }),
+    model: makeChip("model"),
+    decode: makeChip("decode"),
+    vram: makeChip("vram"),
+    proc: makeChip("up"),
+    req: makeChip("req"),
   }
 
   const openBtn = el("button", { ...BTN }, "Open app")
@@ -189,10 +229,12 @@ function makeBar() {
   hideBtn.addEventListener("click", () => setFlag(false))
 
   root.appendChild(els.dot)
-  root.appendChild(els.name)
-  root.appendChild(els.meta)
-  root.appendChild(els.metrics)
-  root.appendChild(els.line)
+  root.appendChild(els.status)
+  root.appendChild(els.model.el)
+  root.appendChild(els.decode.el)
+  root.appendChild(els.vram.el)
+  root.appendChild(els.proc.el)
+  root.appendChild(els.req.el)
   root.appendChild(openBtn)
   root.appendChild(hideBtn)
 }
@@ -347,74 +389,106 @@ function render() {
     proc.running && proc.started_at && stateCache && stateCache.now
       ? stateCache.now - proc.started_at
       : 0
+  const m = metricsCache
 
-  const dotTone = apiDown
-    ? "#f87171"
-    : proc.running
-    ? proc.attached === false
-      ? "#fbbf24"
-      : "#34d399"
-    : "#6b7280"
-  els.dot.style.background = dotTone
-  els.dot.style.boxShadow = `0 0 7px ${dotTone}cc, 0 0 16px ${dotTone}55`
-  // live dot pulses while a process is running (static when idle / offline)
-  els.dot.classList.toggle("zli-bar-dot-pulse", !apiDown && proc.running)
-  root.style.borderTopColor =
-    !apiDown && proc.running ? "rgba(52,211,153,.5)" : "rgba(34,211,238,.35)"
-
+  // --- status -------------------------------------------------------------
+  let status, tone, pulse = false, statusTip
   if (apiDown) {
-    els.name.textContent = "backend offline"
-    els.meta.textContent = ""
-    els.metrics.style.display = "none"
-    els.line.textContent = "can't reach the app backend — is the app enabled in Kiro Crew?"
-    els.line.title = ""
+    status = "backend offline"
+    tone = "#f87171"
+    statusTip = "can't reach the app backend — is the app enabled in Kiro Crew?"
+  } else if (m && m.ok === false) {
+    status = "ninfer offline"
+    tone = "#fbbf24"
+    statusTip = m.reason || "service unreachable"
+  } else if (!proc.running) {
+    status = "idle"
+    tone = "#6b7280"
+    statusTip = "no process running"
   } else {
-    els.name.textContent = proc.running ? proc.profile_name || "process" : "idle"
-    els.meta.textContent = proc.running ? `pid ${proc.pid} · ${fmtDur(uptime)}` : ""
-    els.line.textContent = lastLine || (proc.running ? "no output yet" : "nothing running")
-    els.line.title = lastLine
-    renderMetricsChip()
+    status = proc.attached === false ? "available · outside" : "available"
+    tone = "#34d399"
+    pulse = true
+    statusTip = `${proc.profile_name || "process"} · pid ${proc.pid}`
   }
-}
 
-// The compact "tok/s · model" chip in the bar. Shown only when the
-// ninfer service is reachable; it degrades to a red "offline" label when
-// the collector reports the service is down. Flat text (no box) so it
-// reads as part of the bar, not a floating overlay.
-function renderMetricsChip() {
-  if (!els || !metricsCache) {
-    if (els) els.metrics.style.display = "none"
+  els.dot.style.background = tone
+  els.dot.style.boxShadow = `0 0 7px ${tone}cc, 0 0 16px ${tone}55`
+  // live dot pulses while a managed process is running (static otherwise)
+  els.dot.classList.toggle("zli-bar-dot-pulse", pulse)
+  els.status.textContent = status
+  els.status.title = statusTip
+  els.status.style.color = tone
+  root.style.borderTopColor = pulse ? "rgba(52,211,153,.5)" : "rgba(34,211,238,.35)"
+
+  // --- stat chips ---------------------------------------------------------
+  // When the backend (or the ninfer service) is down there's no live data:
+  // show only what state still tells us (a managed pid, if any) and drop the
+  // service-backed chips.
+  if (apiDown || (m && m.ok === false)) {
+    setChip(els.model, null)
+    setChip(els.decode, null)
+    setChip(els.vram, null)
+    setChip(els.req, null)
+    setChip(els.proc, proc.running ? `pid ${proc.pid}` : null, statusTip)
     return
   }
-  const m = metricsCache
-  const f = (x) => (x == null ? "?" : fmtTps(x))
-  if (m.ok && m.throughput) {
-    const t = m.throughput
-    const avg = t.decode_tps_avg != null ? t.decode_tps_avg : t.decode_tps
-    // Primary number: total (decode + prefill) while the service is busy,
-    // so it matches the "prefill N tok/s" in the log line beside it
-    // instead of reading "0.0" mid-prefill; the decode average otherwise.
-    const primary =
-      t.total_tps != null && t.total_tps > 0 && (avg == null || t.total_tps >= avg)
-        ? t.total_tps
-        : avg
-    const model = (m.model && m.model.name) || ""
-    if (primary == null) {
-      els.metrics.style.display = "none"
-      return
-    }
-    els.metrics.textContent = `${fmtTps(primary)} tok/s${model ? " · " + model : ""}`
-    els.metrics.title = `total ${f(t.total_tps)} tok/s · decode now ${f(t.decode_tps)} · decode avg ${f(avg)}`
-    els.metrics.style.color = "#67e8f9"
-    els.metrics.style.display = ""
-  } else if (m.ok === false) {
-    els.metrics.textContent = "ninfer offline"
-    els.metrics.title = m.reason || "service unreachable"
-    els.metrics.style.color = "#f87171"
-    els.metrics.style.display = ""
-  } else {
-    els.metrics.style.display = "none"
-  }
+
+  // model
+  const model = (m && m.model && m.model.name) || ""
+  setChip(els.model, model || null, model)
+
+  // decode speed — current decode tok/s (falls back to the EMA average); the
+  // tooltip carries avg, lifetime average and lifetime peak.
+  const t = m && m.throughput
+  if (t) {
+    const cur = t.decode_tps != null ? t.decode_tps : t.decode_tps_avg
+    const f = (x) => (x == null ? "—" : fmtTps(x))
+    const lt = m.lifetime || {}
+    if (cur != null) {
+      setChip(
+        els.decode,
+        `${fmtTps(cur)} t/s`,
+        `decode now ${f(t.decode_tps)} · avg ${f(t.decode_tps_avg)} · lifetime avg ${f(
+          lt.avg_decode_tps
+        )} · peak ${f(lt.max_decode_tps)} t/s`
+      )
+    } else setChip(els.decode, null)
+  } else setChip(els.decode, null)
+
+  // VRAM utilization
+  const dev = m && m.memory && m.memory.device
+  if (dev && dev.utilization != null) {
+    setChip(
+      els.vram,
+      fmtPct(dev.utilization),
+      `VRAM ${fmtBytes(dev.allocated)} / ${fmtBytes(dev.budget)} (weights ${fmtBytes(
+        dev.weights
+      )}, KV ${fmtBytes(dev.kv)})`
+    )
+  } else setChip(els.vram, null)
+
+  // uptime + pid
+  if (proc.running) {
+    setChip(
+      els.proc,
+      `${fmtDur(uptime)} · pid ${proc.pid}`,
+      `${proc.profile_name || "process"} · running`
+    )
+  } else setChip(els.proc, null)
+
+  // request outcomes
+  const r = m && m.requests
+  if (r && (r.completed != null || r.failed != null)) {
+    const ttft = r.ttft_s != null ? ` · avg TTFT ${r.ttft_s}s` : ""
+    setChip(
+      els.req,
+      `✓ ${fmtNum(r.completed || 0)} · ✗ ${fmtNum(r.failed || 0)}`,
+      `completed ${fmtNum(r.completed || 0)} · failed ${fmtNum(r.failed || 0)} · cancelled ${fmtNum(
+        r.cancelled || 0
+      )} · rejected ${fmtNum(r.rejected || 0)}${ttft}`
+    )
+  } else setChip(els.req, null)
 }
 
 async function pollState() {
@@ -438,7 +512,6 @@ function mount() {
   makeBar()
   document.body.appendChild(root)
   mounted = true
-  lastLine = ""
   apiDown = false
   stateCache = null
   metricsCache = null
@@ -456,15 +529,6 @@ function mount() {
   reserve()
   pollState()
   pollTimer = setInterval(pollState, 2500)
-  sub = subscribeLogs({
-    after: 0,
-    onLine: (d) => {
-      if (d && typeof d.text === "string") {
-        lastLine = d.text
-        render()
-      }
-    },
-  })
   render()
 }
 
@@ -484,14 +548,6 @@ function unmount() {
   if (pollTimer) {
     clearInterval(pollTimer)
     pollTimer = null
-  }
-  if (sub) {
-    try {
-      sub.close()
-    } catch {
-      /* already closed */
-    }
-    sub = null
   }
   if (root && root.parentNode) root.parentNode.removeChild(root)
   root = null
