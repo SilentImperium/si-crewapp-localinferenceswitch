@@ -1380,12 +1380,19 @@ export default function SILocalInferencingApp() {
           },
           h(
             "span",
-            { style: { color: "#64748b", fontSize: 10, textTransform: "uppercase", letterSpacing: ".06em" } },
-            label
+            { style: { color: "#8fb8c9", fontSize: 10, textTransform: "uppercase", letterSpacing: ".08em" } },
+            label + ":"
           ),
           h(
             "span",
-            { style: { color: "#e2e8f0", fontSize: 12, fontWeight: 600 } },
+            {
+              style: {
+                color: "#d6fbff",
+                textShadow: "0 0 6px rgba(34,211,238,.45)",
+                fontSize: 12,
+                fontWeight: 700,
+              },
+            },
             value
           )
         )

@@ -107,18 +107,19 @@ function makeChip(label) {
     el(
       "span",
       {
-        color: "#64748b",
+        color: "#8fb8c9",
         fontSize: "10px",
         textTransform: "uppercase",
-        letterSpacing: ".06em",
+        letterSpacing: ".08em",
       },
-      label
+      label + ":"
     )
   )
   const v = el("span", {
-    color: "#e2e8f0",
+    color: "#d6fbff",
+    textShadow: "0 0 6px rgba(34,211,238,.45)",
     fontSize: "12px",
-    fontWeight: 600,
+    fontWeight: 700,
     minWidth: 0,
     overflow: "hidden",
     textOverflow: "ellipsis",
@@ -138,22 +139,96 @@ function setChip(c, value, title) {
   c.el.title = title || ""
 }
 
+// A tiny live sparkline of the decode-throughput history, drawn on the bar's
+// canvas. A cyan line + soft fill + a bright "now" dot; the whole thing takes
+// on the status tone so a red/amber state reads in the chart too.
+function drawSparkline(canvas, history, tone) {
+  const ctx = canvas.getContext("2d")
+  const w = canvas.width
+  const h = canvas.height
+  ctx.clearRect(0, 0, w, h)
+
+  // faint baseline grid
+  ctx.strokeStyle = "rgba(34,211,238,.12)"
+  ctx.lineWidth = 1
+  for (let gy = 0; gy < h; gy += 6) {
+    ctx.beginPath()
+    ctx.moveTo(0, gy + 0.5)
+    ctx.lineTo(w, gy + 0.5)
+    ctx.stroke()
+  }
+
+  const pts = (Array.isArray(history) ? history : []).filter((n) => n != null && isFinite(n))
+  if (pts.length < 2) {
+    ctx.fillStyle = "rgba(148,163,184,.55)"
+    ctx.font = "9px " + (MONO || "monospace")
+    ctx.textBaseline = "middle"
+    ctx.fillText(pts.length === 1 ? "warming up…" : "no data", 6, h / 2)
+    return
+  }
+  // keep the last N points that fit the width (each point = 1px column)
+  const N = 40
+  const data = pts.slice(-N)
+  const max = Math.max(...data, 1)
+  const pad = 3
+  const step = (w - 2) / (N - 1)
+  const x0 = w - data.length * step
+  const yFor = (v) => pad + (h - 2 * pad) * (1 - v / max)
+
+  // filled area
+  const grad = ctx.createLinearGradient(0, 0, 0, h)
+  grad.addColorStop(0, tone + "55")
+  grad.addColorStop(1, tone + "05")
+  ctx.beginPath()
+  ctx.moveTo(x0, h - pad)
+  data.forEach((v, i) => ctx.lineTo(x0 + i * step, yFor(v)))
+  ctx.lineTo(x0 + (data.length - 1) * step, h - pad)
+  ctx.closePath()
+  ctx.fillStyle = grad
+  ctx.fill()
+
+  // line
+  ctx.beginPath()
+  data.forEach((v, i) => (i === 0 ? ctx.moveTo(x0 + i * step, yFor(v)) : ctx.lineTo(x0 + i * step, yFor(v))))
+  ctx.lineWidth = 1.5
+  ctx.strokeStyle = tone
+  ctx.shadowColor = tone
+  ctx.shadowBlur = 5
+  ctx.stroke()
+  ctx.shadowBlur = 0
+
+  // "now" dot on the latest point
+  const lx = x0 + (data.length - 1) * step
+  const ly = yFor(data[data.length - 1])
+  ctx.beginPath()
+  ctx.arc(lx, ly, 2.5, 0, Math.PI * 2)
+  ctx.fillStyle = "#eafcff"
+  ctx.shadowColor = tone
+  ctx.shadowBlur = 6
+  ctx.fill()
+  ctx.shadowBlur = 0
+}
+
 // The bar is a plain-DOM module (it can load standalone via the userscript
-// path), so its one animation keyframe is injected as a tiny <style> tag.
+// path), so its animation keyframes are injected as a tiny <style> tag.
 // Scoped `zli-bar-*` names, reduced-motion respected.
-function ensurePulseStyle() {
+function ensureBarStyles() {
   if (document.getElementById("zli-pbar-style")) return
   const s = document.createElement("style")
   s.id = "zli-pbar-style"
   s.textContent =
     "@keyframes zli-bar-dot-pulse{0%,100%{transform:scale(1)}50%{transform:scale(1.45)}}" +
     ".zli-bar-dot-pulse{animation:zli-bar-dot-pulse 1.6s ease-in-out infinite}" +
-    "@media (prefers-reduced-motion:reduce){.zli-bar-dot-pulse{animation:none!important}}"
+    "@keyframes zli-bar-bg{0%{background-position:0% 50%}50%{background-position:100% 50%}100%{background-position:0% 50%}}" +
+    ".zli-bar-bg{animation:zli-bar-bg 16s ease-in-out infinite}" +
+    "@keyframes zli-bar-scan{0%{transform:translateY(0)}100%{transform:translateY(3px)}}" +
+    ".zli-bar-scan{animation:zli-bar-scan .8s linear infinite}" +
+    "@media (prefers-reduced-motion:reduce){.zli-bar-dot-pulse,.zli-bar-bg,.zli-bar-scan{animation:none!important}}"
   document.head.appendChild(s)
 }
 
 function makeBar() {
-  ensurePulseStyle()
+  ensureBarStyles()
   root = el(
     "div",
     {
@@ -166,16 +241,36 @@ function makeBar() {
       alignItems: "center",
       gap: "10px",
       padding: "8px 14px",
-      background: "rgba(5,7,18,.97)",
-      borderTop: "1px solid rgba(34,211,238,.35)",
-      boxShadow: "0 -8px 24px rgba(34,211,238,.12)",
+      backgroundImage:
+        "linear-gradient(90deg, rgba(4,8,20,.97), rgba(24,10,46,.95) 35%, rgba(4,18,30,.95) 65%, rgba(4,8,20,.97))",
+      backgroundSize: "300% 100%",
+      borderTop: "1px solid rgba(34,211,238,.4)",
+      boxShadow: "0 -8px 30px rgba(168,85,247,.22), 0 -2px 12px rgba(34,211,238,.18)",
       fontFamily: MONO,
       fontSize: "12px",
       color: "#94a3b8",
       boxSizing: "border-box",
+      overflow: "hidden",
     }
   )
   root.id = BAR_ID
+  root.className = "zli-bar-bg"
+
+  // retro CRT scanlines over the whole bar (purely decorative)
+  const scanlines = el("div", {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    pointerEvents: "none",
+    zIndex: 2,
+    opacity: ".5",
+    background:
+      "repeating-linear-gradient(0deg, rgba(0,0,0,0) 0px, rgba(0,0,0,0) 2px, rgba(120,220,255,.05) 2px, rgba(120,220,255,.05) 3px)",
+  })
+  scanlines.className = "zli-bar-scan"
+  root.appendChild(scanlines)
 
   // neon top line (the AIDLC cards' signature gradient edge)
   root.appendChild(
@@ -188,6 +283,7 @@ function makeBar() {
       background: "linear-gradient(90deg, transparent, #22d3ee 30%, #a855f7 70%, transparent)",
       boxShadow: "0 0 14px rgba(34,211,238,.8)",
       pointerEvents: "none",
+      zIndex: 1,
     })
   )
 
@@ -210,6 +306,15 @@ function makeBar() {
       overflow: "hidden",
       textOverflow: "ellipsis",
     }, "…"),
+    spark: el("canvas", {
+      width: 132,
+      height: 24,
+      flexShrink: 0,
+      opacity: ".95",
+      borderRadius: "4px",
+      background: "rgba(34,211,238,.06)",
+      border: "1px solid rgba(34,211,238,.18)",
+    }),
     model: makeChip("model"),
     decode: makeChip("decode"),
     vram: makeChip("vram"),
@@ -230,6 +335,10 @@ function makeBar() {
 
   root.appendChild(els.dot)
   root.appendChild(els.status)
+  // match the CSS box (132x24) so the sparkline renders 1:1, not scaled
+  els.spark.width = 132
+  els.spark.height = 24
+  root.appendChild(els.spark)
   root.appendChild(els.model.el)
   root.appendChild(els.decode.el)
   root.appendChild(els.vram.el)
@@ -419,7 +528,11 @@ function render() {
   els.status.textContent = status
   els.status.title = statusTip
   els.status.style.color = tone
+  els.status.style.textShadow = `0 0 8px ${tone}88`
   root.style.borderTopColor = pulse ? "rgba(52,211,153,.5)" : "rgba(34,211,238,.35)"
+
+  // live decode-throughput sparkline (coloured by the current status tone)
+  drawSparkline(els.spark, (m && m.throughput && m.throughput.history) || [], tone)
 
   // --- stat chips ---------------------------------------------------------
   // When the backend (or the ninfer service) is down there's no live data:
