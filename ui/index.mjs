@@ -1878,7 +1878,11 @@ export default function SILocalInferencingApp() {
           style: {
             margin: 0,
             padding: "10px 14px",
-            height: 320,
+            // Short, viewport-relative box: the fixed 320px made the page tall and
+            // pushed the newest line off-screen (painful to scroll to). clamp()
+            // keeps it compact on small screens and bounded on large ones, so the
+            // latest line (pinned by auto-scroll) stays reachable.
+            height: "clamp(120px, 26vh, 300px)",
             overflowY: "auto",
             fontFamily: MONO,
             fontSize: 12,
