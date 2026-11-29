@@ -249,7 +249,7 @@ function drawPac(canvas, now) {
 
   ctx.clearRect(0, 0, w, h)
 
-  // token stream: dots flow left -> right into Pac-Man's mouth; every 8th
+  // token stream: dots flow left -> right into Pac-Man's mouth; every 100th
   // respawn is a bigger, pulsing POWER PELLET that triggers a power mode.
   const cy = h / 2
   const cx = w - 15 // pac-man centre
@@ -264,7 +264,7 @@ function drawPac(canvas, now) {
     if (tk.x >= eatX) {
       pacEaten++
       tk.x = 2 // eaten -> respawn at the left edge
-      tk.pellet = pacEaten % 8 === 0
+      tk.pellet = pacEaten % 100 === 0
       pacFlash = 6
       if (tk.pellet) {
         pacPower = 3000 // power mode for 3 s
