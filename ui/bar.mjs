@@ -171,7 +171,11 @@ function drawSparkline(canvas, history, tone) {
     ctx.stroke()
   }
 
-  const pts = (Array.isArray(history) ? history : []).filter((n) => n != null && isFinite(n))
+  // history is a list of [ts, decode_tps, total_tps]; pull the decode value.
+  const raw = Array.isArray(history) ? history : []
+  const pts = raw
+    .map((e) => (Array.isArray(e) ? e[1] : e))
+    .filter((n) => n != null && isFinite(n))
   if (pts.length < 2) {
     ctx.fillStyle = "rgba(148,163,184,.55)"
     ctx.font = "9px " + (MONO || "monospace")
@@ -236,9 +240,10 @@ function drawPac(canvas, now) {
   const active = pacTarget.active
   const speed = pacTarget.speed
 
-  // chomp speed scales with the decode rate (capped so it stays readable)
-  const s = Math.min(speed, 100) / 100
-  const chompRate = active ? 0.05 + 0.14 * s : 0.012
+  // chomp + flow track the live decode rate with a low floor, so sub-~10 t/s
+  // clearly crawls and only ramps up as the model gets fast (p hits 1 at ~40 t/s)
+  const p = Math.min(1, speed / 40)
+  const chompRate = active ? 0.03 + 0.12 * p : 0.012
   pacPhase += dt * chompRate
 
   ctx.clearRect(0, 0, w, h)
@@ -252,7 +257,7 @@ function drawPac(canvas, now) {
   if (!pacTokens)
     pacTokens = [0, 1, 2].map((i) => ({ x: 4 + i * 26, pellet: false }))
   const power = pacPower > 0
-  const flow = active ? (0.03 + 0.07 * s) * (power ? 1.5 : 1) : 0
+  const flow = active ? (0.006 + 0.1 * p) * (power ? 1.5 : 1) : 0
   for (const tk of pacTokens) {
     tk.x += flow * dt
     if (tk.x >= eatX) {
