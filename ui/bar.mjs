@@ -489,6 +489,9 @@ function makeBar() {
   root.appendChild(els.vram.el)
   root.appendChild(els.proc.el)
   root.appendChild(els.req.el)
+  // flexible spacer: pushes Pac-Man + the buttons to the far right, leaving the
+  // middle gap
+  root.appendChild(el("div", { flex: "1 1 0", minWidth: "8px" }))
   // match the CSS box (96x24) so Pac-Man renders 1:1, not scaled
   els.pac.width = 96
   els.pac.height = 24
