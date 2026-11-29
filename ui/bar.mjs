@@ -82,9 +82,9 @@ const BTN = {
   color: "#a5f3fc",
   border: "1px solid rgba(34,211,238,.35)",
   padding: "3px 10px",
-  borderRadius: 6,
+  borderRadius: "6px",
   cursor: "pointer",
-  fontSize: 11,
+  fontSize: "11px",
   fontFamily: MONO,
 }
 
@@ -95,7 +95,7 @@ function makeChip(label) {
     whiteSpace: "nowrap",
     display: "inline-flex",
     alignItems: "baseline",
-    gap: 5,
+    gap: "5px",
     // Clip inside the chip's own box when the row runs out of space, so the
     // value ellipsizes instead of spilling over a neighbouring chip (the
     // "text over text" fix from the previous bar revision).
@@ -108,7 +108,7 @@ function makeChip(label) {
       "span",
       {
         color: "#64748b",
-        fontSize: 10,
+        fontSize: "10px",
         textTransform: "uppercase",
         letterSpacing: ".06em",
       },
@@ -117,7 +117,7 @@ function makeChip(label) {
   )
   const v = el("span", {
     color: "#e2e8f0",
-    fontSize: 12,
+    fontSize: "12px",
     fontWeight: 600,
     minWidth: 0,
     overflow: "hidden",
@@ -164,13 +164,13 @@ function makeBar() {
       zIndex: 2147483000,
       display: "flex",
       alignItems: "center",
-      gap: 10,
+      gap: "10px",
       padding: "8px 14px",
       background: "rgba(5,7,18,.97)",
       borderTop: "1px solid rgba(34,211,238,.35)",
       boxShadow: "0 -8px 24px rgba(34,211,238,.12)",
       fontFamily: MONO,
-      fontSize: 12,
+      fontSize: "12px",
       color: "#94a3b8",
       boxSizing: "border-box",
     }
@@ -184,7 +184,7 @@ function makeBar() {
       top: 0,
       left: 0,
       right: 0,
-      height: 2,
+      height: "2px",
       background: "linear-gradient(90deg, transparent, #22d3ee 30%, #a855f7 70%, transparent)",
       boxShadow: "0 0 14px rgba(34,211,238,.8)",
       pointerEvents: "none",
@@ -193,8 +193,8 @@ function makeBar() {
 
   els = {
     dot: el("span", {
-      width: 9,
-      height: 9,
+      width: "9px",
+      height: "9px",
       borderRadius: "50%",
       background: "#6b7280",
       boxShadow: "0 0 7px #6b7280cc, 0 0 16px #6b728055",
