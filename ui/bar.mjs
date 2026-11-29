@@ -243,7 +243,8 @@ function drawPac(canvas, now) {
   // chomp + flow track the live decode rate with a low floor, so sub-~10 t/s
   // clearly crawls and only ramps up as the model gets fast (p hits 1 at ~40 t/s)
   const p = Math.min(1, speed / 40)
-  const chompRate = active ? 0.03 + 0.12 * p : 0.012
+  // chomp stays slow + readable: ~1 s per chomp at low speed, ~0.4 s at full
+  const chompRate = active ? 0.003 + 0.005 * p : 0.002
   pacPhase += dt * chompRate
 
   ctx.clearRect(0, 0, w, h)
@@ -279,14 +280,22 @@ function drawPac(canvas, now) {
     const inView = tk.x > 1 && tk.x < eatX
     if (!inView && !active) continue
     if (tk.pellet) {
-      const pulse = 3.4 + Math.sin(now * 0.008) * 0.8
+      // a distinct red cherry (bigger + a little stem) so it's obvious as it
+      // travels in to be eaten
+      const pulse = 4.2 + Math.sin(now * 0.008) * 0.7
+      ctx.shadowColor = "#ff2d55"
+      ctx.shadowBlur = 12
       ctx.beginPath()
       ctx.arc(tk.x, cy, pulse, 0, Math.PI * 2)
-      ctx.fillStyle = "#ffe23d"
-      ctx.shadowColor = "#ffe23d"
-      ctx.shadowBlur = 10
+      ctx.fillStyle = "#ff2d55"
       ctx.fill()
       ctx.shadowBlur = 0
+      ctx.strokeStyle = "#3ddc84"
+      ctx.lineWidth = 1
+      ctx.beginPath()
+      ctx.moveTo(tk.x, cy - pulse)
+      ctx.lineTo(tk.x + 2.5, cy - pulse - 3.5)
+      ctx.stroke()
     } else {
       ctx.beginPath()
       ctx.arc(tk.x, cy, power ? 2.8 : 2.2, 0, Math.PI * 2)
