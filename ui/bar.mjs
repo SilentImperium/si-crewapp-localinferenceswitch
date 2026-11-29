@@ -69,6 +69,9 @@ let pacPhase = 0
 let pacLast = 0
 let pacTokens = null
 let pacFlash = 0
+let pacEaten = 0 // running count; every 8th respawn becomes a power pellet
+let pacPower = 0 // ms left in "power mode" after eating a pellet
+let pacOneup = 0 // ms left to show the 1UP popup
 const pacTarget = { active: false, speed: 0 }
 
 function flagOn() {
@@ -240,43 +243,71 @@ function drawPac(canvas, now) {
 
   ctx.clearRect(0, 0, w, h)
 
-  // token stream: dots flow left -> right into Pac-Man's mouth
+  // token stream: dots flow left -> right into Pac-Man's mouth; every 8th
+  // respawn is a bigger, pulsing POWER PELLET that triggers a power mode.
   const cy = h / 2
   const cx = w - 15 // pac-man centre
   const r = 7
   const eatX = cx - r + 2
-  if (!pacTokens) pacTokens = [0, 1, 2].map((i) => 4 + i * 26)
-  const flow = active ? 0.03 + 0.07 * s : 0
-  for (let i = 0; i < pacTokens.length; i++) {
-    pacTokens[i] += flow * dt
-    if (pacTokens[i] >= eatX) {
-      pacTokens[i] = 2 // eaten -> respawn at the left edge
+  if (!pacTokens)
+    pacTokens = [0, 1, 2].map((i) => ({ x: 4 + i * 26, pellet: false }))
+  const power = pacPower > 0
+  const flow = active ? (0.03 + 0.07 * s) * (power ? 1.5 : 1) : 0
+  for (const tk of pacTokens) {
+    tk.x += flow * dt
+    if (tk.x >= eatX) {
+      pacEaten++
+      tk.x = 2 // eaten -> respawn at the left edge
+      tk.pellet = pacEaten % 8 === 0
       pacFlash = 6
+      if (tk.pellet) {
+        pacPower = 3000 // power mode for 3 s
+        pacOneup = 1200 // show the 1UP pop for a moment
+      }
     }
   }
   pacFlash = Math.max(0, pacFlash - dt * 0.06)
-  for (const tx of pacTokens) {
-    const inView = tx > 1 && tx < eatX
+  pacPower = Math.max(0, pacPower - dt)
+  pacOneup = Math.max(0, pacOneup - dt)
+
+  for (const tk of pacTokens) {
+    const inView = tk.x > 1 && tk.x < eatX
     if (!inView && !active) continue
-    ctx.beginPath()
-    ctx.arc(tx, cy, 2.2, 0, Math.PI * 2)
-    ctx.fillStyle = active ? "#7dfff0" : "rgba(125,255,240,.35)"
-    ctx.shadowColor = "#22d3ee"
-    ctx.shadowBlur = active ? 6 : 0
-    ctx.fill()
+    if (tk.pellet) {
+      const pulse = 3.4 + Math.sin(now * 0.008) * 0.8
+      ctx.beginPath()
+      ctx.arc(tk.x, cy, pulse, 0, Math.PI * 2)
+      ctx.fillStyle = "#ffe23d"
+      ctx.shadowColor = "#ffe23d"
+      ctx.shadowBlur = 10
+      ctx.fill()
+      ctx.shadowBlur = 0
+    } else {
+      ctx.beginPath()
+      ctx.arc(tk.x, cy, power ? 2.8 : 2.2, 0, Math.PI * 2)
+      ctx.fillStyle = power ? "#fff3a0" : active ? "#7dfff0" : "rgba(125,255,240,.35)"
+      ctx.shadowColor = "#22d3ee"
+      ctx.shadowBlur = active ? 6 : 0
+      ctx.fill()
+    }
   }
   ctx.shadowBlur = 0
 
-  // Pac-Man: yellow circle with a right-facing mouth wedge (open angle oscillates)
+  // Pac-Man: right-facing mouth wedge; body strobes blue/magenta in power mode
   const open = active
     ? 0.18 + 0.62 * Math.abs(Math.sin(pacPhase)) + 0.3 * (pacFlash / 6)
     : 0.1
+  const body = power
+    ? (Math.floor(now / 120) % 2 ? "#38bdf8" : "#e248f0")
+    : active
+    ? "#ffe23d"
+    : "rgba(255,226,61,.5)"
   ctx.beginPath()
   ctx.moveTo(cx, cy)
   ctx.arc(cx, cy, r, open, Math.PI * 2 - open)
   ctx.closePath()
-  ctx.fillStyle = active ? "#ffe23d" : "rgba(255,226,61,.5)"
-  ctx.shadowColor = "#ffe23d"
+  ctx.fillStyle = body
+  ctx.shadowColor = power ? body : "#ffe23d"
   ctx.shadowBlur = active ? 7 : 0
   ctx.fill()
   ctx.shadowBlur = 0
@@ -286,6 +317,18 @@ function drawPac(canvas, now) {
   ctx.arc(cx + 2, cy - 3, 1.3, 0, Math.PI * 2)
   ctx.fillStyle = "#1a1030"
   ctx.fill()
+
+  // "1UP" pop when a power pellet is eaten
+  if (pacOneup > 0) {
+    ctx.font = "bold 9px " + (MONO || "monospace")
+    ctx.textAlign = "right"
+    ctx.fillStyle = `rgba(255,226,61,${Math.min(1, pacOneup / 600)})`
+    ctx.shadowColor = "#ffe23d"
+    ctx.shadowBlur = 6
+    ctx.fillText("1UP", w - 2, 8)
+    ctx.shadowBlur = 0
+    ctx.textAlign = "left"
+  }
 }
 
 function pacLoop(now) {
@@ -779,6 +822,9 @@ function unmount() {
   stopPac()
   pacTokens = null
   pacPhase = 0
+  pacEaten = 0
+  pacPower = 0
+  pacOneup = 0
   if (root && root.parentNode) root.parentNode.removeChild(root)
   root = null
   els = null
