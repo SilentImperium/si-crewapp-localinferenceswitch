@@ -60,6 +60,16 @@ let mounted = false
 let padStore = new Map() // node -> its inline paddingBottom before we padded
 let domObserver = null
 let reserveTimer = null
+// Pac-Man "eating tokens" gag (right side of the bar). The rAF loop always runs
+// while mounted; it reads pacTarget (set from the latest metrics) to decide
+// whether Pac-Man is chomping a stream of token-dots (processing) or sitting
+// idle. pacPhase drives the chomp; pacTokens is the current dot stream.
+let pacRaf = null
+let pacPhase = 0
+let pacLast = 0
+let pacTokens = null
+let pacFlash = 0
+const pacTarget = { active: false, speed: 0 }
 
 function flagOn() {
   try {
@@ -209,6 +219,91 @@ function drawSparkline(canvas, history, tone) {
   ctx.shadowBlur = 0
 }
 
+// --- Pac-Man gag -----------------------------------------------------------
+// A little Pac-Man on the right of the bar chomps a stream of "token" dots
+// while the model is actively generating (requests.running / waiting > 0).
+// The chomp + flow speed scale with the live decode rate, so a fast model
+// gobbles tokens faster. Idle -> a dim, closed-mouth Pac-Man and no tokens.
+function drawPac(canvas, now) {
+  const ctx = canvas.getContext("2d")
+  const w = canvas.width
+  const h = canvas.height
+  const dt = pacLast ? Math.min(64, now - pacLast) : 16
+  pacLast = now
+  const active = pacTarget.active
+  const speed = pacTarget.speed
+
+  // chomp speed scales with the decode rate (capped so it stays readable)
+  const s = Math.min(speed, 100) / 100
+  const chompRate = active ? 0.05 + 0.14 * s : 0.012
+  pacPhase += dt * chompRate
+
+  ctx.clearRect(0, 0, w, h)
+
+  // token stream: dots flow left -> right into Pac-Man's mouth
+  const cy = h / 2
+  const cx = w - 15 // pac-man centre
+  const r = 7
+  const eatX = cx - r + 2
+  if (!pacTokens) pacTokens = [0, 1, 2].map((i) => 4 + i * 26)
+  const flow = active ? 0.03 + 0.07 * s : 0
+  for (let i = 0; i < pacTokens.length; i++) {
+    pacTokens[i] += flow * dt
+    if (pacTokens[i] >= eatX) {
+      pacTokens[i] = 2 // eaten -> respawn at the left edge
+      pacFlash = 6
+    }
+  }
+  pacFlash = Math.max(0, pacFlash - dt * 0.06)
+  for (const tx of pacTokens) {
+    const inView = tx > 1 && tx < eatX
+    if (!inView && !active) continue
+    ctx.beginPath()
+    ctx.arc(tx, cy, 2.2, 0, Math.PI * 2)
+    ctx.fillStyle = active ? "#7dfff0" : "rgba(125,255,240,.35)"
+    ctx.shadowColor = "#22d3ee"
+    ctx.shadowBlur = active ? 6 : 0
+    ctx.fill()
+  }
+  ctx.shadowBlur = 0
+
+  // Pac-Man: yellow circle with a right-facing mouth wedge (open angle oscillates)
+  const open = active
+    ? 0.18 + 0.62 * Math.abs(Math.sin(pacPhase)) + 0.3 * (pacFlash / 6)
+    : 0.1
+  ctx.beginPath()
+  ctx.moveTo(cx, cy)
+  ctx.arc(cx, cy, r, open, Math.PI * 2 - open)
+  ctx.closePath()
+  ctx.fillStyle = active ? "#ffe23d" : "rgba(255,226,61,.5)"
+  ctx.shadowColor = "#ffe23d"
+  ctx.shadowBlur = active ? 7 : 0
+  ctx.fill()
+  ctx.shadowBlur = 0
+
+  // eye
+  ctx.beginPath()
+  ctx.arc(cx + 2, cy - 3, 1.3, 0, Math.PI * 2)
+  ctx.fillStyle = "#1a1030"
+  ctx.fill()
+}
+
+function pacLoop(now) {
+  if (els && els.pac) drawPac(els.pac, now)
+  pacRaf = requestAnimationFrame(pacLoop)
+}
+
+function startPac() {
+  if (pacRaf) return
+  pacLast = 0
+  pacRaf = requestAnimationFrame(pacLoop)
+}
+
+function stopPac() {
+  if (pacRaf) cancelAnimationFrame(pacRaf)
+  pacRaf = null
+}
+
 // The bar is a plain-DOM module (it can load standalone via the userscript
 // path), so its animation keyframes are injected as a tiny <style> tag.
 // Scoped `zli-bar-*` names, reduced-motion respected.
@@ -320,6 +415,13 @@ function makeBar() {
     vram: makeChip("vram"),
     proc: makeChip("up"),
     req: makeChip("req"),
+    pac: el("canvas", {
+      flexShrink: 0,
+      borderRadius: "4px",
+      background: "rgba(0,0,0,.25)",
+      border: "1px solid rgba(255,226,61,.22)",
+      opacity: ".95",
+    }),
   }
 
   const openBtn = el("button", { ...BTN }, "Open app")
@@ -344,6 +446,10 @@ function makeBar() {
   root.appendChild(els.vram.el)
   root.appendChild(els.proc.el)
   root.appendChild(els.req.el)
+  // match the CSS box (96x24) so Pac-Man renders 1:1, not scaled
+  els.pac.width = 96
+  els.pac.height = 24
+  root.appendChild(els.pac)
   root.appendChild(openBtn)
   root.appendChild(hideBtn)
 }
@@ -544,6 +650,8 @@ function render() {
     setChip(els.vram, null)
     setChip(els.req, null)
     setChip(els.proc, proc.running ? `pid ${proc.pid}` : null, statusTip)
+    pacTarget.active = false
+    pacTarget.speed = 0
     return
   }
 
@@ -602,6 +710,11 @@ function render() {
       )} · rejected ${fmtNum(r.rejected || 0)}${ttft}`
     )
   } else setChip(els.req, null)
+
+  // drive the Pac-Man gag: chomp tokens while requests are running/waiting,
+  // at a pace that tracks the live decode rate.
+  pacTarget.active = !!(r && (r.running > 0 || r.waiting > 0))
+  pacTarget.speed = (t && (t.decode_tps != null ? t.decode_tps : t.decode_tps_avg)) || 0
 }
 
 async function pollState() {
@@ -642,6 +755,7 @@ function mount() {
   reserve()
   pollState()
   pollTimer = setInterval(pollState, 2500)
+  startPac()
   render()
 }
 
@@ -662,6 +776,9 @@ function unmount() {
     clearInterval(pollTimer)
     pollTimer = null
   }
+  stopPac()
+  pacTokens = null
+  pacPhase = 0
   if (root && root.parentNode) root.parentNode.removeChild(root)
   root = null
   els = null
