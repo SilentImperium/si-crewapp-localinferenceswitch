@@ -46,8 +46,8 @@ command line plus a working directory, extra environment and a shell mode.
   - the app page's **Live output** panel,
   - a **switchable full-width bottom bar** — a toggle in the bar hides it and a
     small floating pill restores it; the choice is remembered per browser. The
-    **everywhere** toggle in the app page's header makes the bar *persistent*
-    — it stays on every dashboard page, not just the app's (see
+    **everywhere** switch in the Settings tab makes the bar *persistent* — it
+    stays on every dashboard page, not just the app's (see
     [Persistent bottom bar (everywhere)](#persistent-bottom-bar-everywhere)),
   - the **Ninfer Log** side-panel tab, so the output is visible from anywhere
     in the dashboard.
@@ -57,9 +57,26 @@ command line plus a working directory, extra environment and a shell mode.
   spec decode, memory), fed by the service's own Prometheus `/metrics`
   endpoint; see [Live dashboard](#live-dashboard).
 
+## Layout: two tabs
+
+The app page is split into two tabs (a segmented neon control under the
+header; the selection is remembered per browser in localStorage):
+
+- **Live dashboard** (default) — monitoring only: a compact quick-launch
+  card while nothing is running (last-loaded profile + Start, or a nudge to
+  Settings when no profiles exist), the live metrics dashboard (its header
+  carries Stop while a server runs), and the Live output panel with the last
+  exit line. Switching tabs never interrupts a running server.
+- **Settings** — everything configurable: the command profiles grid (fully
+  manageable even while a server runs; editing the running profile warns
+  that changes apply after a restart, deleting it stays disabled), the
+  bottom-bar toggles (page bar / everywhere), and the Clear stats danger
+  button.
+
 ## Live dashboard
 
-The app page's top carries a live dashboard of the ninfer service, fed by
+The app page's Live dashboard tab carries a live dashboard of the ninfer
+service, fed by
 the service's own Prometheus `/metrics` endpoint (the profile's port,
 default 1234). The service sends no CORS headers, so the browser can't
 fetch it directly: the app's backend polls `/metrics` every 3 s in a
@@ -101,14 +118,14 @@ during prefills instead of reading "0.0").
 accumulator are persisted to `data/usage.json` (atomic writes), so lifetime
 token counts and the lifetime average decode speed survive backend restarts
 and model switches. The in-memory rate history holds ~200 samples (10 min)
-and is not persisted. A **Clear stats** button in the dashboard header
+and is not persisted. A **Clear stats** button in the Settings tab
 resets the ledger, the accumulator, and the in-memory rates in one go
 (`POST /api/stats/clear`).
 
 ## Persistent bottom bar (everywhere)
 
-The **everywhere** toggle in the app page's header (next to the status pill,
-`everywhere: on/off`) shows the bottom bar on *every* Kiro Crew dashboard
+The **everywhere** switch in the app page's Settings tab (Bottom bar
+section) shows the bottom bar on *every* Kiro Crew dashboard
 page — settings, chat, anything — not just the app's page. The bar shows the
 status dot, the running profile, pid and uptime, and the last line of
 process output, plus **Open app** (jump to the app page) and **Hide** (turn

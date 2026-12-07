@@ -30,7 +30,7 @@ import {
 
 // Side-effect import: the persistent "everywhere" bar. bar.mjs mounts itself
 // on document.body (outside the React tree) when its localStorage flag is on,
-// which is what the "everywhere" toggle in the header below controls.
+// which is what the "everywhere" switch in the Settings tab controls.
 import "./bar.mjs"
 
 const React = window.__kirocrew_modules.react
@@ -48,6 +48,7 @@ const {
   Activity,
   CircleCheck,
   LoaderCircle,
+  Settings,
 } = window.__kirocrew_modules["lucide-react"]
 
 const MONO = "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
@@ -70,12 +71,22 @@ const SHELLS = [
 const BAR_STORAGE_KEY = "zli.bar"
 const PERSIST_FLAG_KEY = "zli.persistBar"
 const PERSIST_FLAG_EVENT = "zli:persist-flag"
+const TAB_STORAGE_KEY = "zli.tab"
 
 function readPersistFlag() {
   try {
     return window.localStorage.getItem(PERSIST_FLAG_KEY) === "1"
   } catch {
     return false
+  }
+}
+
+function readTab() {
+  try {
+    const t = window.localStorage.getItem(TAB_STORAGE_KEY)
+    return t === "settings" ? "settings" : "live"
+  } catch {
+    return "live"
   }
 }
 
@@ -327,7 +338,150 @@ function describeExit(le) {
   return "unknown exit"
 }
 
-function ProfileForm({ initial, busy, errors, onClose, onSave }) {
+// ---------------------------------------------------------------------------
+// Tab bar: the page is split into a "Live dashboard" tab (monitor-only) and a
+// "Settings" tab (profiles, the persistent bar, stats). Selection is persisted
+// in localStorage and defaults to Live.
+
+function TabBar({ tab, setTab }) {
+  const tabs = [
+    {
+      id: "live",
+      label: "Live dashboard",
+      icon: Activity,
+      tip: "Throughput, tokens, requests, memory and the live process output",
+    },
+    {
+      id: "settings",
+      label: "Settings",
+      icon: Settings,
+      tip: "Command profiles, the persistent bottom bar, and stats",
+    },
+  ]
+  return h(
+    "div",
+    {
+      key: "tabbar",
+      role: "tablist",
+      style: {
+        display: "inline-flex",
+        gap: 6,
+        padding: 5,
+        borderRadius: 12,
+        background: "rgba(5,7,18,.6)",
+        border: "1px solid rgba(34,211,238,.22)",
+        marginBottom: 16,
+      },
+    },
+    tabs.map((t) => {
+      const active = tab === t.id
+      const Icon = t.icon
+      return h(
+        "button",
+        {
+          key: t.id,
+          role: "tab",
+          "aria-selected": active,
+          title: t.tip,
+          onClick: () => setTab(t.id),
+          className: "zli-btn",
+          style: {
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 7,
+            padding: "7px 14px",
+            borderRadius: 9,
+            cursor: "pointer",
+            fontSize: 13,
+            fontWeight: 600,
+            border: active ? "1px solid rgba(34,211,238,.55)" : "1px solid transparent",
+            background: active ? "rgba(34,211,238,.14)" : "transparent",
+            color: active ? "#a5f3fc" : "#94a3b8",
+            textShadow: active ? "0 0 10px rgba(34,211,238,.5)" : "none",
+            boxShadow: active ? "0 0 16px rgba(34,211,238,.22)" : "none",
+          },
+        },
+        h(Icon, { size: 14 }),
+        t.label
+      )
+    })
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Quick-launch run card (Live tab): a compact "last loaded profile + Start"
+// affordance so the server can be launched without leaving the dashboard. It
+// is only rendered while no inference server is up; while one runs, the
+// dashboard header carries Stop. If no profile has ever been started (and
+// none exist), it nudges the user to the Settings tab instead.
+
+function RunCard({ profile, hasProfiles, busy, onStart, onManage }) {
+  return h(
+    "div",
+    {
+      key: "run-card",
+      className: "zli-card zli-fade-up",
+      style: {
+        ...GLASS_CARD,
+        padding: 16,
+        marginBottom: 16,
+        display: "flex",
+        alignItems: "center",
+        gap: 14,
+        flexWrap: "wrap",
+      },
+    },
+    profile
+      ? [
+          h(Dot, { tone: "#6b7280", size: 9 }),
+          h(
+            "div",
+            { style: { display: "flex", flexDirection: "column", gap: 3, flex: 1, minWidth: 200 } },
+            h("span", { style: { fontSize: 13, fontWeight: 700, color: "#e2e8f0" } }, profile.name),
+            h(
+              "span",
+              {
+                style: {
+                  fontFamily: MONO,
+                  fontSize: 11,
+                  color: "#64748b",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                },
+                title: profile.command,
+              },
+              profile.command
+            )
+          ),
+          h(
+            Button,
+            { onClick: () => onStart(), disabled: busy, title: `Start "${profile.name}"` },
+            busy
+              ? h(LoaderCircle, { size: 13, style: { animation: "zli-spin 1.2s linear infinite" } })
+              : h(Play, { size: 13 }),
+            "Start"
+          ),
+        ]
+      : [
+          h(Terminal, { size: 16, style: { color: "#67e8f9" } }),
+          h(
+            "span",
+            { style: { fontSize: 12, color: "#94a3b8", flex: 1 } },
+            hasProfiles
+              ? "Nothing started yet — open Settings to pick and launch a command profile."
+              : "No command profiles defined yet — create one to launch the local LLM backend."
+          ),
+          h(
+            Button,
+            { kind: "ghost", small: true, onClick: () => onManage() },
+            hasProfiles ? "Open Settings" : "Manage profiles"
+          ),
+        ]
+  )
+}
+
+function ProfileForm({ initial, busy, errors, onClose, onSave, runningWarning }) {
   const [name, setName] = useState(initial?.name || "")
   const [command, setCommand] = useState(initial?.command || "")
   const [cwd, setCwd] = useState(initial?.cwd || "~")
@@ -346,7 +500,6 @@ function ProfileForm({ initial, busy, errors, onClose, onSave }) {
       if (!line) continue
       const i = line.indexOf("=")
       if (i <= 0) {
-        setErrors ? null : null
         onSave(null, "bad env line (expected KEY=VALUE): " + line)
         return
       }
@@ -383,6 +536,22 @@ function ProfileForm({ initial, busy, errors, onClose, onSave }) {
       h(Pencil, { size: 14, style: { color: "#22d3ee" } }),
       initial ? "Edit profile" : "New profile"
     ),
+    runningWarning &&
+      h(
+        "div",
+        {
+          style: {
+            padding: "8px 10px",
+            borderRadius: 8,
+            background: "rgba(251,191,36,.08)",
+            border: "1px solid rgba(251,191,36,.35)",
+            fontSize: 11.5,
+            color: "#fbbf24",
+            lineHeight: 1.45,
+          },
+        },
+        "⚠ This profile is currently running — saved changes take effect only after you stop and start it again."
+      ),
     h(
       Field,
       { label: "Name" },
@@ -658,27 +827,11 @@ function CardTitle({ icon, children }) {
 
 function MetricsDashboard({ serverUp = false, stopBusy = false, onStop }) {
   const [m, setM] = useState(null)
-  const [clearing, setClearing] = useState(false)
 
   useEffect(() => {
     const sub = startMetricsPoll(setM, 2500)
     return () => sub.close()
   }, [])
-
-  const doClear = async () => {
-    const ok = window.confirm(
-      "Clear all stats?\n\nResets the per-model token ledger, the lifetime decode-speed average, and the in-memory rate history. Counters start fresh from the next tick."
-    )
-    if (!ok) return
-    setClearing(true)
-    try {
-      await clearStats()
-    } catch (e) {
-      window.alert("Clear stats failed: " + (e.message || e))
-    } finally {
-      setClearing(false)
-    }
-  }
 
   const header = h(
     "div",
@@ -692,7 +845,7 @@ function MetricsDashboard({ serverUp = false, stopBusy = false, onStop }) {
         flexWrap: "wrap",
       },
     },
-    h("span", { style: { fontSize: 13, fontWeight: 700, color: "#e2e8f0" } }, "Live dashboard"),
+    h("span", { style: { fontSize: 13, fontWeight: 700, color: "#e2e8f0" } }, "Ninfer metrics"),
     m &&
       m.ok &&
       h(
@@ -714,21 +867,7 @@ function MetricsDashboard({ serverUp = false, stopBusy = false, onStop }) {
         },
         h(Square, { size: 12 }),
         "Stop"
-      ),
-    h(
-      Button,
-      {
-        kind: "danger",
-        small: true,
-        disabled: clearing,
-        title: "Reset the per-model token ledger, the lifetime decode-speed average, and the rate history",
-        onClick: doClear,
-      },
-      clearing
-        ? h(LoaderCircle, { size: 12, style: { animation: "zli-spin 1.2s linear infinite" } })
-        : h(Trash2, { size: 12 }),
-      "Clear stats"
-    )
+      )
   )
 
   if (!m)
@@ -780,7 +919,7 @@ function MetricsDashboard({ serverUp = false, stopBusy = false, onStop }) {
           h(
             "span",
             { style: { fontSize: 11, color: "#94a3b8" } },
-            `${m.reason || "unknown"} — start a profile below; the dashboard reconnects automatically.`
+            `${m.reason || "unknown"} — start a profile from the Settings tab; the dashboard reconnects automatically.`
           )
         )
       )
@@ -1143,6 +1282,518 @@ function MetricsDashboard({ serverUp = false, stopBusy = false, onStop }) {
   )
 }
 
+// ---------------------------------------------------------------------------
+// Settings-tab building blocks: a glass section card (icon + title + hint) and
+// a small neon switch used by the bottom-bar toggles.
+
+function SettingsSection({ icon, title, hint, children }) {
+  return h(
+    "div",
+    {
+      className: "zli-card zli-fade-up",
+      style: {
+        ...GLASS_CARD,
+        padding: 16,
+        marginBottom: 16,
+        display: "flex",
+        flexDirection: "column",
+        gap: 12,
+      },
+    },
+    h(
+      "div",
+      { style: { display: "flex", alignItems: "baseline", gap: 8, flexWrap: "wrap" } },
+      h(
+        "span",
+        {
+          style: {
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 7,
+            fontSize: 13,
+            fontWeight: 700,
+            color: "#e2e8f0",
+          },
+        },
+        icon,
+        title
+      ),
+      hint && h("span", { style: { fontSize: 11, color: "#64748b" } }, hint)
+    ),
+    children
+  )
+}
+
+function Switch({ on, onToggle, title }) {
+  return h(
+    "button",
+    {
+      role: "switch",
+      "aria-checked": on,
+      title,
+      onClick: onToggle,
+      className: "zli-btn",
+      style: {
+        position: "relative",
+        width: 40,
+        height: 22,
+        borderRadius: 999,
+        cursor: "pointer",
+        padding: 0,
+        flexShrink: 0,
+        border: on ? "1px solid rgba(52,211,153,.6)" : "1px solid rgba(148,163,184,.35)",
+        background: on ? "rgba(52,211,153,.18)" : "rgba(148,163,184,.12)",
+        transition: "background .2s ease, border-color .2s ease",
+      },
+    },
+    h("span", {
+      style: {
+        position: "absolute",
+        top: 2,
+        left: on ? 20 : 2,
+        width: 16,
+        height: 16,
+        borderRadius: "50%",
+        background: on ? "#34d399" : "#94a3b8",
+        boxShadow: on ? "0 0 8px rgba(52,211,153,.8)" : "none",
+        transition: "left .2s ease, background .2s ease",
+      },
+    })
+  )
+}
+
+// ---------------------------------------------------------------------------
+// LIVE TAB — monitoring only. Quick-launch card (only while no server is up),
+// the metrics dashboard (Stop lives in its header), and the live process
+// output. Everything configurable lives in the Settings tab.
+
+function LiveTab({
+  serverUp,
+  lastProfile,
+  hasProfiles,
+  busy,
+  onStartLast,
+  onManage,
+  stopBusy,
+  onStop,
+  procRunning,
+  lines,
+  autoScroll,
+  setAutoScroll,
+  onClearView,
+  lastExit,
+  logRef,
+  logScrollRef,
+}) {
+  return h(
+    "div",
+    { key: "live-tab" },
+    // quick-launch card — hidden while a server runs (the dashboard header
+    // carries Stop then)
+    !serverUp &&
+      h(RunCard, { profile: lastProfile, hasProfiles, busy, onStart: onStartLast, onManage }),
+    // metrics (ninfer /metrics)
+    h(MetricsDashboard, { serverUp, stopBusy, onStop }),
+    // live process output
+    h(
+      "div",
+      {
+        key: "log-panel",
+        ref: logRef,
+        className: "zli-card zli-fade-up",
+        style: {
+          ...GLASS_CARD,
+          marginTop: 20,
+          overflow: "hidden",
+          display: "flex",
+          flexDirection: "column",
+        },
+      },
+      h(
+        "div",
+        {
+          style: {
+            display: "flex",
+            alignItems: "center",
+            gap: 10,
+            padding: "10px 14px",
+            borderBottom: "1px solid rgba(34,211,238,.18)",
+          },
+        },
+        h(Activity, { size: 14, style: { color: procRunning ? "#34d399" : "#67e8f9" } }),
+        h(
+          "span",
+          {
+            style: {
+              fontSize: 11,
+              fontWeight: 700,
+              letterSpacing: ".08em",
+              textTransform: "uppercase",
+              color: "#94a3b8",
+            },
+          },
+          "Live output"
+        ),
+        procRunning &&
+          h(
+            Chip,
+            { tone: "#34d399", bg: "rgba(52,211,153,.1)" },
+            h(Dot, { tone: "#34d399", pulse: true, size: 6 }),
+            "streaming"
+          ),
+        h("span", { style: { flex: 1 } }),
+        h(
+          "label",
+          {
+            style: {
+              display: "flex",
+              alignItems: "center",
+              gap: 5,
+              cursor: "pointer",
+              fontSize: 11,
+              color: "#64748b",
+            },
+          },
+          h("input", {
+            type: "checkbox",
+            checked: autoScroll,
+            onChange: (e) => setAutoScroll(e.target.checked),
+            style: { accentColor: "#34d399" },
+          }),
+          "auto-scroll"
+        ),
+        h("span", { style: { fontSize: 11, color: "#64748b", fontFamily: MONO } }, `${lines.length} lines`),
+        h(Button, { kind: "ghost", small: true, onClick: onClearView }, "Clear view")
+      ),
+      h(
+        "pre",
+        {
+          ref: logScrollRef,
+          style: {
+            margin: 0,
+            padding: "10px 14px",
+            // Short, viewport-relative box: the fixed 320px made the page tall and
+            // pushed the newest line off-screen (painful to scroll to). clamp()
+            // keeps it compact on small screens and bounded on large ones, so the
+            // latest line (pinned by auto-scroll) stays reachable.
+            height: "clamp(120px, 26vh, 300px)",
+            overflowY: "auto",
+            fontFamily: MONO,
+            fontSize: 12,
+            lineHeight: 1.5,
+            color: "#94a3b8",
+            whiteSpace: "pre-wrap",
+            wordBreak: "break-word",
+            background: "rgba(2,6,23,.7)",
+          },
+        },
+        lines.length ? lines.map((l) => l.text).join("\n") : "— no output captured yet —"
+      ),
+      lastExit &&
+        h(
+          "div",
+          {
+            style: {
+              padding: "6px 14px",
+              borderTop: `1px solid ${lastExit.code === 0 ? "rgba(52,211,153,.3)" : "rgba(248,113,113,.3)"}`,
+              fontSize: 11,
+              fontFamily: MONO,
+              color: lastExit.code === 0 ? "#34d399" : "#f87171",
+            },
+          },
+          `last exit: ${lastExit.profile_name || lastExit.profile_id || "?"} — ${describeExit(
+            lastExit
+          )} at ${fmtTime(lastExit.at)}`
+        )
+    )
+  )
+}
+
+// ---------------------------------------------------------------------------
+// SETTINGS TAB — everything configurable: command profiles (fully manageable
+// even while a server runs), the bottom-bar toggles, and stats maintenance.
+
+function SettingsTab({
+  profiles,
+  runningId,
+  lastLoadedId,
+  busy,
+  editing,
+  setEditing,
+  doStart,
+  doStop,
+  doDelete,
+  saveProfile,
+  barVisible,
+  setBar,
+  persistOn,
+  setPersist,
+  clearing,
+  doClear,
+}) {
+  return h(
+    "div",
+    { key: "settings-tab" },
+    // ---- command profiles ---------------------------------------------------
+    h(
+      SettingsSection,
+      {
+        icon: h(Terminal, { size: 14, style: { color: "#67e8f9" } }),
+        title: "Command profiles",
+        hint: `${profiles.length} defined — editable even while a server runs`,
+      },
+      h(
+        "div",
+        {
+          key: "grid",
+          style: {
+            display: "grid",
+            gridTemplateColumns: "repeat(auto-fill, minmax(340px, 1fr))",
+            gap: 14,
+          },
+        },
+        profiles.map((p) => {
+          const isRunning = runningId != null && runningId === p.id
+          const isLast = runningId == null && lastLoadedId === p.id
+          return h(
+            "div",
+            {
+              key: p.id,
+              className: "zli-card zli-fade-up" + (isRunning ? " zli-heartbeat" : ""),
+              style: {
+                ...GLASS_CARD,
+                borderColor: isRunning ? "rgba(52,211,153,.55)" : undefined,
+                padding: 16,
+                display: "flex",
+                flexDirection: "column",
+                gap: 10,
+              },
+            },
+            h(
+              "div",
+              { style: { display: "flex", alignItems: "center", gap: 8 } },
+              isRunning && h(Dot, { tone: "#34d399", pulse: true }),
+              h(
+                "span",
+                { style: { fontWeight: 600, fontSize: 14, flex: 1, color: "#e2e8f0" } },
+                p.name
+              ),
+              isRunning
+                ? h(Chip, { tone: "#34d399", bg: "rgba(52,211,153,.1)" }, "RUNNING")
+                : isLast
+                ? h(Chip, null, "LAST LOADED")
+                : null
+            ),
+            h(
+              "div",
+              {
+                style: {
+                  fontFamily: MONO,
+                  fontSize: 11,
+                  color: "#64748b",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                },
+                title: p.command,
+              },
+              p.command
+            ),
+            h(
+              "div",
+              { style: { fontSize: 11, color: "#64748b" } },
+              `cwd ${p.cwd || "~"} · shell ${p.shell}${p.port ? ` · port ${p.port}` : ""}${
+                p.env && Object.keys(p.env).length ? ` · ${Object.keys(p.env).length} env` : ""
+              }`
+            ),
+            h(
+              "div",
+              { style: { display: "flex", gap: 8, marginTop: 4 } },
+              h(
+                Button,
+                {
+                  onClick: () => doStart(p),
+                  disabled: busy,
+                },
+                busy
+                  ? h(LoaderCircle, { size: 13, style: { animation: "zli-spin 1.2s linear infinite" } })
+                  : h(Play, { size: 13 }),
+                isRunning ? "Restart" : "Start"
+              ),
+              isRunning
+                ? h(
+                    Button,
+                    { kind: "danger", disabled: busy, onClick: doStop },
+                    h(Square, { size: 13 }),
+                    "Stop"
+                  )
+                : null,
+              h(
+                Button,
+                {
+                  kind: "ghost",
+                  small: true,
+                  title: isRunning
+                    ? "Edit profile — changes apply after a restart"
+                    : "Edit profile",
+                  onClick: () => setEditing(p),
+                },
+                h(Pencil, { size: 13 })
+              ),
+              h(
+                Button,
+                {
+                  kind: "ghost",
+                  small: true,
+                  title: isRunning
+                    ? "Stop the running profile first to delete it"
+                    : "Delete profile",
+                  disabled: isRunning || busy,
+                  onClick: () => doDelete(p),
+                },
+                h(Trash2, { size: 13 })
+              )
+            )
+          )
+        }),
+        editing === null
+          ? h(
+              "div",
+              {
+                key: "new-tile",
+                className: "zli-card",
+                role: "button",
+                tabIndex: 0,
+                onClick: () => setEditing("new"),
+                onKeyDown: (e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault()
+                    setEditing("new")
+                  }
+                },
+                style: {
+                  border: "1px dashed rgba(34,211,238,.4)",
+                  borderRadius: 14,
+                  padding: 14,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: 8,
+                  cursor: "pointer",
+                  fontSize: 13,
+                  color: "#67e8f9",
+                  minHeight: 110,
+                  background: "rgba(34,211,238,.03)",
+                },
+              },
+              h(Plus, { size: 16 }),
+              "New profile"
+            )
+          : h(ProfileForm, {
+              key: "profile-form-wrap",
+              initial: editing === "new" ? null : editing,
+              busy,
+              onClose: () => setEditing(null),
+              onSave: saveProfile,
+              runningWarning:
+                editing !== "new" && runningId != null && editing.id === runningId,
+            })
+      )
+    ),
+    // ---- bottom bar ----------------------------------------------------------
+    h(
+      SettingsSection,
+      {
+        icon: h(Activity, { size: 14, style: { color: "#34d399" } }),
+        title: "Bottom bar",
+        hint: "live status bar for the running backend",
+      },
+      [
+        h(
+          "div",
+          { style: { display: "flex", alignItems: "center", gap: 12 } },
+          h(
+            "div",
+            { style: { flex: 1, minWidth: 0 } },
+            h("div", { style: { fontSize: 12.5, fontWeight: 600, color: "#e2e8f0" } }, "Page bar"),
+            h(
+              "div",
+              { style: { fontSize: 11, color: "#64748b", lineHeight: 1.45 } },
+              "Show the status bar along the bottom of this app's page (status, profile, pid/uptime, decode speed, last output line)."
+            )
+          ),
+          h(Switch, {
+            on: barVisible,
+            onToggle: () => setBar(!barVisible),
+            title: barVisible ? "Hide the page bar" : "Show the page bar",
+          })
+        ),
+        h("div", { style: { height: 1, background: "rgba(148,163,184,.14)" } }),
+        h(
+          "div",
+          { style: { display: "flex", alignItems: "center", gap: 12 } },
+          h(
+            "div",
+            { style: { flex: 1, minWidth: 0 } },
+            h(
+              "div",
+              { style: { fontSize: 12.5, fontWeight: 600, color: "#e2e8f0" } },
+              "Everywhere"
+            ),
+            h(
+              "div",
+              { style: { fontSize: 11, color: "#64748b", lineHeight: 1.45 } },
+              "Keep the bar on every Kiro Crew dashboard page, not just this one. The choice is remembered in this browser."
+            )
+          ),
+          h(Switch, {
+            on: persistOn,
+            onToggle: () => setPersist(!persistOn),
+            title: persistOn
+              ? "Limit the bar to this app's page"
+              : "Show the bar on every dashboard page",
+          })
+        ),
+      ]
+    ),
+    // ---- stats -----------------------------------------------------------------
+    h(
+      SettingsSection,
+      {
+        icon: h(Cpu, { size: 14, style: { color: "#fbbf24" } }),
+        title: "Stats",
+        hint: "token ledger & lifetime decode speed",
+      },
+      [
+        h(
+          "div",
+          { style: { fontSize: 11.5, color: "#94a3b8", lineHeight: 1.5 } },
+          "Clears the per-model token ledger, the lifetime decode-speed average, and the in-memory rate history (the dashboard's lifetime tok/s and peak). Counters start fresh from the next metrics tick."
+        ),
+        h(
+          "div",
+          { style: { display: "flex", gap: 8 } },
+          h(
+            Button,
+            {
+              kind: "danger",
+              small: true,
+              disabled: clearing,
+              title:
+                "Reset the per-model token ledger, the lifetime decode-speed average, and the rate history",
+              onClick: doClear,
+            },
+            clearing
+              ? h(LoaderCircle, { size: 12, style: { animation: "zli-spin 1.2s linear infinite" } })
+              : h(Trash2, { size: 12 }),
+            "Clear stats"
+          )
+        ),
+      ]
+    )
+  )
+}
+
 export default function SILocalInferencingApp() {
   const [state, setState] = useState(null)
   const [lines, setLines] = useState([])
@@ -1158,6 +1809,18 @@ export default function SILocalInferencingApp() {
   })
   const [persistOn, setPersistOn] = useState(readPersistFlag)
   const [autoScroll, setAutoScroll] = useState(true)
+  // Which tab is showing: "live" (monitor-only) or "settings" (profiles, bar,
+  // stats). Persisted per browser; defaults to Live.
+  const [tab, setTabState] = useState(readTab)
+  const [clearing, setClearing] = useState(false)
+  const setTab = (t) => {
+    setTabState(t)
+    try {
+      window.localStorage.setItem(TAB_STORAGE_KEY, t)
+    } catch {
+      /* ignore */
+    }
+  }
   // Metrics snapshot for the page-local bottom bar's health chips. The app
   // page's live dashboard (MetricsDashboard) polls its own copy for the big
   // view; this second subscription (same 2.5 s cadence) feeds the bar so the
@@ -1251,15 +1914,17 @@ export default function SILocalInferencingApp() {
   const proc = (state && state.process) || { running: false }
   const tone = proc.running ? (proc.attached === false ? "#fbbf24" : "#34d399") : "#6b7280"
   const profiles = (state && state.profiles) || []
+  // The most recently started profile — drives the Live tab's quick-launch card.
+  const lastProfile = profiles.find((p) => p.id === (state && state.last_started_profile_id)) || null
   const lastExit = state && state.last_exit
   const uptime =
     proc.running && proc.started_at
       ? ((state && state.now) || Date.now() / 1000) - proc.started_at
       : 0
   // A server is "up" when the app manages a running process, or a matching
-  // service is detected outside the app. While up, the command profiles are
-  // hidden and only the Stop card is shown; they reappear once no inference
-  // server is detected.
+  // service is detected outside the app. While up, the Live tab hides the
+  // quick-launch card (the dashboard header carries Stop); profiles stay
+  // manageable from the Settings tab either way.
   const serverUp = proc.running || !!(state && state.service_detected)
 
   const doStart = (p) => {
@@ -1294,6 +1959,24 @@ export default function SILocalInferencingApp() {
   const doDelete = (p) => {
     if (!window.confirm(`Delete profile "${p.name}"?`)) return
     act(() => deleteProfile(p.id))
+  }
+
+  // Clears the persisted token ledger + lifetime decode-speed accumulator
+  // (lives in the Settings tab now; was the dashboard header's button).
+  const doClear = async () => {
+    const ok = window.confirm(
+      "Clear all stats?\n\nResets the per-model token ledger, the lifetime decode-speed average, and the in-memory rate history. Counters start fresh from the next tick."
+    )
+    if (!ok) return
+    setClearing(true)
+    setError("")
+    try {
+      await clearStats()
+    } catch (e) {
+      setError(e.message || String(e))
+    } finally {
+      setClearing(false)
+    }
   }
 
   const saveProfile = (data, clientErr) => {
@@ -1333,7 +2016,12 @@ export default function SILocalInferencingApp() {
   }
 
   const scrollLogIntoView = () => {
-    if (logRef.current) logRef.current.scrollIntoView({ behavior: "smooth", block: "nearest" })
+    // The LIVE OUTPUT panel only exists on the Live tab — switch there first,
+    // then scroll once it has mounted.
+    setTab("live")
+    setTimeout(() => {
+      if (logRef.current) logRef.current.scrollIntoView({ behavior: "smooth", block: "nearest" })
+    }, 80)
   }
 
   // When "everywhere" is on, the persistent bar (ui/bar.mjs, mounted on
@@ -1609,35 +2297,12 @@ export default function SILocalInferencingApp() {
             onClick: refresh,
           },
           h(RefreshCw, { size: 13 })
-        ),
-        h("span", { style: { width: 1, height: 16, background: "rgba(148,163,184,.3)" } }),
-        h(
-          "button",
-          {
-            style: {
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 6,
-              padding: "4px 11px",
-              borderRadius: 999,
-              cursor: "pointer",
-              fontSize: 12,
-              fontWeight: 600,
-              fontFamily: MONO,
-              border: persistOn ? "1px solid rgba(52,211,153,.6)" : "1px solid rgba(148,163,184,.3)",
-              background: persistOn ? "rgba(34,211,238,.14)" : "transparent",
-              color: persistOn ? "#67e8f9" : "#94a3b8",
-              textShadow: persistOn ? "0 0 10px rgba(34,211,238,.6)" : "none",
-            },
-            title: persistOn
-              ? "The ninfer bar shows on every dashboard page — click to limit it to this page"
-              : "Show the ninfer bar on every dashboard page (remembered in this browser)",
-            onClick: () => setPersist(!persistOn),
-          },
-          persistOn ? "everywhere: on" : "everywhere: off"
         )
       )
     ),
+    // tab bar — Live dashboard (monitor-only) / Settings (everything
+    // configurable). The selection is remembered in this browser.
+    h(TabBar, { tab, setTab }),
     // error banner
     error &&
       h(
@@ -1656,260 +2321,45 @@ export default function SILocalInferencingApp() {
         },
         error
       ),
-    // live dashboard (ninfer /metrics) — carries the Stop button while a
-    // server is up, next to "Clear stats"
-    h(MetricsDashboard, { serverUp, stopBusy: busy, onStop: doStop }),
-    // command profiles — hidden while a server is up (a managed process, or a
-    // service detected outside the app); the Stop button lives in the
-    // dashboard header above. The profiles reappear as soon as no inference
-    // server is detected.
-    serverUp
-      ? null
-      : [
-          h(
-            "div",
-            { key: "profiles-h", style: { display: "flex", alignItems: "baseline", gap: 8, margin: "20px 0 8px" } },
-            h("span", { style: { fontSize: 13, fontWeight: 700, color: "#e2e8f0" } }, "Command profiles"),
-            h(
-              "span",
-              { style: { fontSize: 11, color: "#64748b" } },
-              `${profiles.length} defined`
-            )
-          ),
-    h(
-      "div",
-      {
-        key: "grid",
-        style: { display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(340px, 1fr))", gap: 14 },
-      },
-      profiles.map((p) => {
-        const isRunning = proc.running && proc.profile_id === p.id
-        const isLast = !proc.running && state && state.last_started_profile_id === p.id
-        return h(
-          "div",
-          {
-            key: p.id,
-            className: "zli-card zli-fade-up" + (isRunning ? " zli-heartbeat" : ""),
-            style: {
-              ...GLASS_CARD,
-              borderColor: isRunning ? "rgba(52,211,153,.55)" : undefined,
-              padding: 16,
-              display: "flex",
-              flexDirection: "column",
-              gap: 10,
-            },
-          },
-          h(
-            "div",
-            { style: { display: "flex", alignItems: "center", gap: 8 } },
-            isRunning && h(Dot, { tone: "#34d399", pulse: true }),
-            h("span", { style: { fontWeight: 600, fontSize: 14, flex: 1, color: "#e2e8f0" } }, p.name),
-            isRunning
-              ? h(Chip, { tone: "#34d399", bg: "rgba(52,211,153,.1)" }, "RUNNING")
-              : isLast
-              ? h(Chip, null, "LAST LOADED")
-              : null
-          ),
-          h(
-            "div",
-            {
-              style: {
-                fontFamily: MONO,
-                fontSize: 11,
-                color: "#64748b",
-                overflow: "hidden",
-                textOverflow: "ellipsis",
-                whiteSpace: "nowrap",
-              },
-              title: p.command,
-            },
-            p.command
-          ),
-          h(
-            "div",
-            { style: { fontSize: 11, color: "#64748b" } },
-            `cwd ${p.cwd || "~"} · shell ${p.shell}${p.port ? ` · port ${p.port}` : ""}${p.env && Object.keys(p.env).length ? ` · ${Object.keys(p.env).length} env` : ""}`
-          ),
-          h(
-            "div",
-            { style: { display: "flex", gap: 8, marginTop: 4 } },
-            h(
-              Button,
-              {
-                onClick: () => doStart(p),
-                disabled: busy,
-              },
-              busy
-                ? h(LoaderCircle, { size: 13, style: { animation: "zli-spin 1.2s linear infinite" } })
-                : h(Play, { size: 13 }),
-              isRunning ? "Restart" : "Start"
-            ),
-            isRunning
-              ? h(Button, { kind: "danger", disabled: busy, onClick: doStop }, h(Square, { size: 13 }), "Stop")
-              : null,
-            h(
-              Button,
-              {
-                kind: "ghost",
-                small: true,
-                title: "Edit profile",
-                disabled: isRunning,
-                onClick: () => setEditing(p),
-              },
-              h(Pencil, { size: 13 })
-            ),
-            h(
-              Button,
-              {
-                kind: "ghost",
-                small: true,
-                title: "Delete profile",
-                disabled: isRunning || busy,
-                onClick: () => doDelete(p),
-              },
-              h(Trash2, { size: 13 })
-            )
-          )
-        )
-      }),
-      editing === null
-        ? h(
-            "div",
-            {
-              key: "new-tile",
-              className: "zli-card",
-              role: "button",
-              tabIndex: 0,
-              onClick: () => setEditing("new"),
-              onKeyDown: (e) => {
-                if (e.key === "Enter" || e.key === " ") {
-                  e.preventDefault()
-                  setEditing("new")
-                }
-              },
-              style: {
-                border: "1px dashed rgba(34,211,238,.4)",
-                borderRadius: 14,
-                padding: 14,
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                gap: 8,
-                cursor: "pointer",
-                fontSize: 13,
-                color: "#67e8f9",
-                minHeight: 110,
-                background: "rgba(34,211,238,.03)",
-              },
-            },
-            h(Plus, { size: 16 }),
-            "New profile"
-          )
-        : h(ProfileForm, {
-            key: "profile-form-wrap",
-            initial: editing === "new" ? null : editing,
-            busy,
-            onClose: () => setEditing(null),
-            onSave: saveProfile,
-          })
-        ),
-      ],
-    // process output
-    h(
-      "div",
-      {
-        key: "log-panel",
-        ref: logRef,
-        className: "zli-card zli-fade-up",
-        style: {
-          ...GLASS_CARD,
-          marginTop: 20,
-          overflow: "hidden",
-          display: "flex",
-          flexDirection: "column",
-        },
-      },
-      h(
-        "div",
-        {
-          style: {
-            display: "flex",
-            alignItems: "center",
-            gap: 10,
-            padding: "10px 14px",
-            borderBottom: "1px solid rgba(34,211,238,.18)",
-          },
-        },
-        h(Activity, { size: 14, style: { color: proc.running ? "#34d399" : "#67e8f9" } }),
-        h(
-          "span",
-          {
-            style: {
-              fontSize: 11,
-              fontWeight: 700,
-              letterSpacing: ".08em",
-              textTransform: "uppercase",
-              color: "#94a3b8",
-            },
-          },
-          "Live output"
-        ),
-        proc.running &&
-          h(Chip, { tone: "#34d399", bg: "rgba(52,211,153,.1)" }, h(Dot, { tone: "#34d399", pulse: true, size: 6 }), "streaming"),
-        h("span", { style: { flex: 1 } }),
-        h(
-          "label",
-          { style: { display: "flex", alignItems: "center", gap: 5, cursor: "pointer", fontSize: 11, color: "#64748b" } },
-          h("input", {
-            type: "checkbox",
-            checked: autoScroll,
-            onChange: (e) => setAutoScroll(e.target.checked),
-            style: { accentColor: "#34d399" },
-          }),
-          "auto-scroll"
-        ),
-        h("span", { style: { fontSize: 11, color: "#64748b", fontFamily: MONO } }, `${lines.length} lines`),
-        h(Button, { kind: "ghost", small: true, onClick: () => setLines([]) }, "Clear view")
-      ),
-      h(
-        "pre",
-        {
-          ref: logScrollRef,
-          style: {
-            margin: 0,
-            padding: "10px 14px",
-            // Short, viewport-relative box: the fixed 320px made the page tall and
-            // pushed the newest line off-screen (painful to scroll to). clamp()
-            // keeps it compact on small screens and bounded on large ones, so the
-            // latest line (pinned by auto-scroll) stays reachable.
-            height: "clamp(120px, 26vh, 300px)",
-            overflowY: "auto",
-            fontFamily: MONO,
-            fontSize: 12,
-            lineHeight: 1.5,
-            color: "#94a3b8",
-            whiteSpace: "pre-wrap",
-            wordBreak: "break-word",
-            background: "rgba(2,6,23,.7)",
-          },
-        },
-        lines.length ? lines.map((l) => l.text).join("\n") : "— no output captured yet —"
-      ),
-      lastExit &&
-        h(
-          "div",
-          {
-            style: {
-              padding: "6px 14px",
-              borderTop: `1px solid ${lastExit.code === 0 ? "rgba(52,211,153,.3)" : "rgba(248,113,113,.3)"}`,
-              fontSize: 11,
-              fontFamily: MONO,
-              color: lastExit.code === 0 ? "#34d399" : "#f87171",
-            },
-          },
-          `last exit: ${lastExit.profile_name || lastExit.profile_id || "?"} — ${describeExit(lastExit)} at ${fmtTime(lastExit.at)}`
-        )
-    ),
+    // tab content — Live dashboard (monitor-only) or Settings (everything
+    // configurable). Switching tabs never interrupts the running server.
+    tab === "live"
+      ? h(LiveTab, {
+          serverUp,
+          lastProfile,
+          hasProfiles: profiles.length > 0,
+          busy,
+          onStartLast: () => doStart(lastProfile),
+          onManage: () => setTab("settings"),
+          stopBusy: busy,
+          onStop: doStop,
+          procRunning: proc.running,
+          lines,
+          autoScroll,
+          setAutoScroll,
+          onClearView: () => setLines([]),
+          lastExit,
+          logRef,
+          logScrollRef,
+        })
+      : h(SettingsTab, {
+          profiles,
+          runningId: proc.running ? proc.profile_id : null,
+          lastLoadedId: state && state.last_started_profile_id,
+          busy,
+          editing,
+          setEditing,
+          doStart,
+          doStop,
+          doDelete,
+          saveProfile,
+          barVisible,
+          setBar,
+          persistOn,
+          setPersist,
+          clearing,
+          doClear,
+        }),
     bar
   )
 }
