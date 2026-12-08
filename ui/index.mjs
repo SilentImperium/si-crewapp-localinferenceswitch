@@ -602,7 +602,8 @@ function ProfileForm({ initial, busy, errors, onClose, onSave, runningWarning })
         Field,
         {
           label: "Port (optional)",
-          hint: "Used to detect & verify the service; defaults to --port in the command",
+          hint:
+            "Used to detect & verify the service. Optional when the command contains --port; set it when your command delegates to a script (its flags are invisible) — otherwise the app auto-discovers the port from the engine's startup output",
         },
         h("input", {
           className: "zli-input",
@@ -825,6 +826,31 @@ function CardTitle({ icon, children }) {
   )
 }
 
+// Where the watched port came from (backend _active_metrics_port): the
+// profile's explicit field, --port in its command, or auto-discovered from
+// the engine's startup output. Shown as a chip so it's obvious at a glance.
+const PORT_SOURCE_INFO = {
+  profile: {
+    label: "port field",
+    tone: "#38bdf8",
+    bg: "rgba(56,189,248,.1)",
+    title: "Explicit port field on the running profile — always wins",
+  },
+  command: {
+    label: "from command",
+    tone: "#34d399",
+    bg: "rgba(52,211,153,.1)",
+    title: "Parsed from the --port flag in the running profile's command",
+  },
+  output: {
+    label: "auto",
+    tone: "#a855f7",
+    bg: "rgba(168,85,247,.1)",
+    title:
+      "Port auto-discovered from the engine's startup output — set the profile's port field (Settings tab) to override",
+  },
+}
+
 function MetricsDashboard({ serverUp = false, stopBusy = false, onStop }) {
   const [m, setM] = useState(null)
 
@@ -852,6 +878,19 @@ function MetricsDashboard({ serverUp = false, stopBusy = false, onStop }) {
         "span",
         { style: { fontSize: 11, color: "#64748b", fontFamily: MONO } },
         `ninfer · port ${m.port} · updated ${fmtTime(m.updated_at)}`
+      ),
+    m &&
+      m.ok &&
+      m.port_source &&
+      PORT_SOURCE_INFO[m.port_source] &&
+      h(
+        Chip,
+        {
+          tone: PORT_SOURCE_INFO[m.port_source].tone,
+          bg: PORT_SOURCE_INFO[m.port_source].bg,
+          title: PORT_SOURCE_INFO[m.port_source].title,
+        },
+        PORT_SOURCE_INFO[m.port_source].label
       ),
     m && !m.ok && h(Chip, { tone: "#f87171", bg: "rgba(248,113,113,.1)" }, "offline"),
     h("span", { style: { flex: 1 } }),
@@ -919,7 +958,9 @@ function MetricsDashboard({ serverUp = false, stopBusy = false, onStop }) {
           h(
             "span",
             { style: { fontSize: 11, color: "#94a3b8" } },
-            `${m.reason || "unknown"} — start a profile from the Settings tab; the dashboard reconnects automatically.`
+            /no known port/.test(m.reason || "")
+              ? `${m.reason} — set the port on that profile in the Settings tab (or include --port in its command); the dashboard reconnects automatically.`
+              : `${m.reason || "unknown"} — start a profile from the Settings tab; the dashboard reconnects automatically.`
           )
         )
       )

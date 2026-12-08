@@ -76,9 +76,11 @@ header; the selection is remembered per browser in localStorage):
 ## Live dashboard
 
 The app page's Live dashboard tab carries a live dashboard of the ninfer
-service, fed by
-the service's own Prometheus `/metrics` endpoint (the profile's port,
-default 1234). The service sends no CORS headers, so the browser can't
+service, fed by the service's own Prometheus `/metrics` endpoint. The port
+to watch comes from the profile — its explicit port field, a `--port` flag
+in its command, or (when a wrapper script hides both) auto-discovered from
+the engine's own startup output; see [Port resolution](#port-resolution).
+The service sends no CORS headers, so the browser can't
 fetch it directly: the app's backend polls `/metrics` every 3 s in a
 background thread and serves a consolidated snapshot at
 `GET /api/metrics`. The UI — the app page, the persistent bottom bar, and
@@ -201,6 +203,30 @@ The service port is read from `--port 1234` in the command (or set it
 explicitly in the profile form). That's how the app detects a ninfer you
 started outside the app — and how it verifies a stop actually freed the
 port.
+
+### Port resolution
+
+The port the **metrics dashboard** watches is resolved in this order:
+
+1. **Profile port field** — explicit, always wins.
+2. **`--port` in the profile's command string** — parsed from the command
+   as written.
+3. **Auto-discovery from engine output** — when a profile's command
+   delegates to a wrapper script (e.g. `./run_qwen4.sh`), the script's
+   flags are invisible to the app. Most inference servers announce their
+   service URL once at startup — ninfer prints
+   `INFO  listening on http://127.0.0.1:1234 | model …` — so the backend
+   scans the captured process output for the first `http(s)://host:port`
+   URL with a loopback-ish host and adopts that port. The metrics header
+   shows a chip naming the source (**port field**, **from command**, or
+   **auto**), and discovery adds a `[si] service port … auto-discovered`
+   line to the log stream so you can see exactly what was picked up.
+
+Discovery is a per-run fallback (first URL wins, resets on every
+start/stop, never persisted) and feeds the metrics watcher only — stop
+verification and outside-app detection still use the profile's port field
+/ `--port` in the command. If discovery ever grabs the wrong thing, set
+the profile's port field: it always overrides.
 
 ### Shell modes
 

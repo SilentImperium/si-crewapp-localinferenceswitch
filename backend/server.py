@@ -571,8 +571,8 @@ def _service_signal_alive(run):
     return _pid_alive(run.get("pid"))
 
 
-def _profile_port(prof):
-    """A profile's service port: its explicit field, else --port in the command."""
+def _profile_port_field(prof):
+    """A profile's explicit port field, or None."""
     if not prof:
         return None
     p = prof.get("port")
@@ -581,8 +581,21 @@ def _profile_port(prof):
             return int(p)
         except (TypeError, ValueError):
             return None
+    return None
+
+
+def _profile_command_port(prof):
+    """--port parsed from the profile's command string, or None."""
+    if not prof:
+        return None
     m = _PORT_FLAG_RE.search(str(prof.get("command") or ""))
     return int(m.group(1)) if m else None
+
+
+def _profile_port(prof):
+    """A profile's service port: its explicit field, else --port in the command."""
+    p = _profile_port_field(prof)
+    return p if p is not None else _profile_command_port(prof)
 
 
 def _profile_port_by_id(profile_id):
@@ -975,6 +988,48 @@ def start_process(profile_id, stop_current):
     return run, None
 
 
+# Port auto-discovery: a profile whose command delegates to a wrapper script
+# (e.g. ./run_ninfer_swift15.sh) hides its --port flag from the profile-
+# command parser, leaving the metrics collector with no port to watch. Most
+# inference servers announce their service URL once at startup ("listening on
+# http://127.0.0.1:1234", "Uvicorn running on http://0.0.0.0:8000", ...),
+# so scan the captured output for the first http(s)://host:port URL with a
+# loopback-ish host and remember it for the run. The profile's explicit port
+# field and --port in the command still win (see _active_metrics_port).
+_URL_PORT_RE = re.compile(
+    r"https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[[0-9a-fA-F:]+\]"
+    r"|(?:\d{1,3}\.){3}\d{1,3}):(\d{1,5})"
+)
+
+
+def _maybe_discover_port(run, text):
+    """First http(s)://host:port URL the engine prints wins (per run).
+
+    Runs on the reader thread for every captured line; cheap (one regex,
+    skipped entirely once a port has been found). Kept on the run dict, so
+    it resets naturally when the process stops and a new one starts. Not
+    persisted to run.json: a re-adopted run falls back to the profile's port
+    field / --port in the command.
+    """
+    if run.get("discovered_port"):
+        return
+    m = _URL_PORT_RE.search(text)
+    if not m:
+        return
+    try:
+        port = int(m.group(1))
+    except ValueError:
+        return
+    if not 1 <= port <= 65535:
+        return
+    with LOCK:
+        run["discovered_port"] = port
+    _append_line(
+        "[si] service port %d auto-discovered from engine output "
+        "(set the profile's port field to override)" % port
+    )
+
+
 def _reader(run):
     proc = run.get("proc")
     if proc is None or proc.stdout is None:
@@ -987,6 +1042,7 @@ def _reader(run):
             text = line.decode("utf-8", "replace").rstrip("\n")
             if text:
                 _append_line(text)
+                _maybe_discover_port(run, text)
     except Exception:
         pass
     finally:
@@ -1462,21 +1518,44 @@ def _prom_first_labels(samples, name):
     return {}
 
 
-def _active_metrics_port():
-    """The port of the service the dashboard should watch, or None.
+def _profile_by_id(profile_id):
+    if not profile_id:
+        return None
+    with LOCK:
+        return next((p for p in STATE["profiles"] if p.get("id") == profile_id), None)
 
-    The managed process wins; otherwise a detected external service
-    matching a known profile.
+
+def _active_metrics_port():
+    """(port, source) of the service the dashboard should watch, or (None, None).
+
+    The managed process wins; within it, precedence is the profile's explicit
+    port field, then --port in the command, then the port the engine
+    announced in its own output (auto-discovered by _reader). Otherwise a
+    detected external service matching a known profile.
     """
     with LOCK:
-        if RUN is not None:
-            port = _profile_port_by_id(RUN.get("profile_id"))
-            if port:
-                return port
+        run = RUN
+    if run is not None:
+        prof = _profile_by_id(run.get("profile_id"))
+        port = _profile_port_field(prof)
+        if port:
+            return port, "profile"
+        port = _profile_command_port(prof)
+        if port:
+            return port, "command"
+        dp = run.get("discovered_port")
+        if dp:
+            return dp, "output"
     detected = _service_detected()
     if detected:
-        return _profile_port_by_id(detected.get("profile_id"))
-    return None
+        prof = _profile_by_id(detected.get("profile_id"))
+        port = _profile_port_field(prof)
+        if port:
+            return port, "profile"
+        port = _profile_command_port(prof)
+        if port:
+            return port, "command"
+    return None, None
 
 
 METRICS_LOCK = threading.Lock()
@@ -1484,6 +1563,7 @@ METRICS = {
     "ok": False,
     "reason": "no service running",
     "port": None,
+    "port_source": None,
     "updated_at": None,
     "stale": False,
     "model": None,
@@ -1562,12 +1642,12 @@ def _save_usage():
 
 def _metrics_set_bad(reason, port):
     with METRICS_LOCK:
-        METRICS.update(ok=False, reason=reason, port=port, stale=True)
+        METRICS.update(ok=False, reason=reason, port=port, port_source=None, stale=True)
 
 
 def _metrics_tick():
     global METRICS
-    port = _active_metrics_port()
+    port, source = _active_metrics_port()
     if not port:
         with LOCK:
             running = RUN is not None
@@ -1753,6 +1833,7 @@ def _metrics_tick():
             ok=True,
             reason=None,
             port=port,
+            port_source=source,
             updated_at=now,
             stale=False,
             model={
