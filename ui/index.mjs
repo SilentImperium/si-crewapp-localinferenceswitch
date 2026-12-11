@@ -1198,6 +1198,38 @@ function MetricsDashboard({ serverUp = false, stopBusy = false, onStop }) {
           h(Stat, { label: "ttft avg", value: r.ttft_s != null ? r.ttft_s + " s" : "—" }),
           h(Stat, { label: "duration avg", value: r.duration_s != null ? r.duration_s + " s" : "—" }),
           h(Stat, { label: "queue avg", value: r.queue_s != null ? r.queue_s + " s" : "—" })
+        ),
+        h(
+          "div",
+          {
+            style: {
+              display: "flex",
+              gap: 18,
+              flexWrap: "wrap",
+              borderTop: "1px solid rgba(148,163,184,.12)",
+              paddingTop: 10,
+            },
+          },
+          h(Stat, {
+            label: "solo decode",
+            value: r.solo_decode_tps != null ? fmtTps(r.solo_decode_tps) + " t/s" : "—",
+            sub:
+              r.solo_decode_tps != null
+                ? r.solo_peak != null
+                  ? `1 running · peak ${fmtTps(r.solo_peak)} t/s`
+                  : "1 running"
+                : "not seen yet (needs 1 running)",
+            tone: r.solo_decode_tps != null ? "#34d399" : undefined,
+          }),
+          h(Stat, {
+            label: "batched decode",
+            value: r.batched_decode_tps != null ? fmtTps(r.batched_decode_tps) + " t/s" : "—",
+            sub:
+              r.batched_decode_tps != null
+                ? "≥2 running"
+                : "not seen yet (needs ≥2 running)",
+            tone: r.batched_decode_tps != null ? "#67e8f9" : undefined,
+          })
         )
       ),
       // ---- spec decode + memory ---------------------------------------------

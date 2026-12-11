@@ -1580,6 +1580,13 @@ _RATE = {
     "last_prompt": None,
     "ema_decode": None,
     "history": deque(maxlen=METRICS_HISTORY_MAX),  # [ts, decode_tps, total_tps]
+    # Decode-rate EMAs gated by the running gauge sampled at tick time: a tick
+    # with exactly 1 running request approximates the single-stream rate, a
+    # tick with >=2 shows the concurrent (batched) rate. Each stays None
+    # until that condition is actually observed.
+    "ema_solo": None,
+    "ema_batched": None,
+    "solo_peak": None,
 }
 # Session ledger for the current model run: counters at the moment this
 # model (re)started, so session totals = current counters - these.
@@ -1720,6 +1727,26 @@ def _metrics_tick():
                 else ema * (1.0 - METRICS_EMA_ALPHA) + decode_tps * METRICS_EMA_ALPHA
             )
             _RATE["history"].append([now, round(decode_tps, 2), round(total_tps, 2)])
+            # Concurrency-gated rates. The running gauge is sampled at tick
+            # time, so a "solo" tick approximates a single-stream measurement;
+            # batched ticks capture the scaling under concurrency.
+            n_running = _prom_get(samples, "ninfer_requests_running") or 0
+            if n_running == 1:
+                e = _RATE["ema_solo"]
+                _RATE["ema_solo"] = (
+                    decode_tps
+                    if e is None
+                    else e * (1.0 - METRICS_EMA_ALPHA) + decode_tps * METRICS_EMA_ALPHA
+                )
+                if decode_tps > (_RATE["solo_peak"] or 0.0):
+                    _RATE["solo_peak"] = decode_tps
+            elif n_running >= 2:
+                e = _RATE["ema_batched"]
+                _RATE["ema_batched"] = (
+                    decode_tps
+                    if e is None
+                    else e * (1.0 - METRICS_EMA_ALPHA) + decode_tps * METRICS_EMA_ALPHA
+                )
 
         # -- per-model ledger ---------------------------------------------
         # Attribute this tick's counter delta to the model active at the
@@ -1864,6 +1891,15 @@ def _metrics_tick():
                 "ttft_s": round(req_ttft_sum / req_ttft_n, 3) if req_ttft_n else None,
                 "duration_s": round(req_dur_sum / req_dur_n, 3) if req_dur_n else None,
                 "queue_s": round(req_queue_sum / req_queue_n, 3) if req_queue_n else None,
+                "solo_decode_tps": round(_RATE["ema_solo"], 2)
+                if _RATE["ema_solo"] is not None
+                else None,
+                "batched_decode_tps": round(_RATE["ema_batched"], 2)
+                if _RATE["ema_batched"] is not None
+                else None,
+                "solo_peak": round(_RATE["solo_peak"], 2)
+                if _RATE["solo_peak"] is not None
+                else None,
             },
             spec_decode=spec,
             memory={
@@ -1945,6 +1981,9 @@ def clear_stats():
         _RATE["last_ts"] = now
         # _RATE["last_gen"] / _RATE["last_prompt"] keep their current values.
         _RATE["ema_decode"] = None
+        _RATE["ema_solo"] = None
+        _RATE["ema_batched"] = None
+        _RATE["solo_peak"] = None
         _RATE["history"].clear()
         _RUN_BASELINE.update(model=None, gen_at_start=0.0, prompt_at_start=0.0, since=None)
         _PREV.update(
