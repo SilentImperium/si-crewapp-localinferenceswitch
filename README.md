@@ -1,5 +1,7 @@
 # SI Local Inference Switch — Kiro Crew app
 
+[![Support this project on Ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/silentimperium)
+
 A managed **shell-command runner** for the machine (this WSL) that Kiro Crew's
 gateway runs on. Its flagship use is cycling your local LLM backend — the
 `ninfer-serve` line — but any shell command works: a profile is a verbatim
